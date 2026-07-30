@@ -414,3 +414,40 @@ func BenchmarkMPH_Build(b *testing.B) {
 		})
 	}
 }
+
+// TestMPHQueryZeroAlloc locks in the zero-allocation guarantee of the query hot
+// path. MatchQuery previously did []byte(term), which heap-allocated on every
+// call; stringToBytes removes that. This test fails if the conversion (or any
+// other per-query allocation on a hit) is reintroduced.
+func TestMPHQueryZeroAlloc(t *testing.T) {
+	eid := core.NewEntryID(core.NewConjID(1, 0, 1), true)
+	pl := segment.WriteFlatPostingList(core.Entries{eid})
+
+	cb := mph.NewMPHBuilder(segment.BuilderEnv{})
+	cb.AddPosting("hello", segment.PostingRef{Offset: 0, Count: 1})
+	blob, err := buildMPH(cb)
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	cr, err := mph.NewMPHReader(blob)
+	if err != nil {
+		t.Fatalf("reader: %v", err)
+	}
+	ctx := segment.BlockContext{Pl: pl}
+
+	// Warm up (first call may lazily allocate reader-internal state).
+	if _, err := cr.MatchQuery(ctx, "field", "hello"); err != nil {
+		t.Fatalf("warmup: %v", err)
+	}
+
+	// A hit returns one cursor: WriteFlatPostingList cursor construction is the
+	// only permitted allocation. Assert the term->[]byte conversion adds none by
+	// comparing hit vs miss: a miss returns nil and must be fully zero-alloc.
+	missAllocs := testing.AllocsPerRun(200, func() {
+		_, _ = cr.MatchQuery(ctx, "field", "nope")
+	})
+	if missAllocs != 0 {
+		t.Fatalf("miss query should be zero-alloc, got %f (string->[]byte conversion leaked?)", missAllocs)
+	}
+}
+

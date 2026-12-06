@@ -6,9 +6,7 @@ import (
 	"github.com/echoface/be_indexer/core"
 )
 
-// DictIndex is the default IndexReader for fields that use
-// FlatDict + FlatPostingList. It performs dictionary binary search and
-// zero-copy posting list access.
+// DictIndex is the default IndexReader for fields backed by FlatDict + FlatPostingList.
 type DictIndex struct {
 	dict *FlatDict
 }
@@ -30,41 +28,44 @@ func (c DictIndex) Validate(ctx BlockContext) error {
 	return nil
 }
 
-func (c DictIndex) MatchQuery(ctx BlockContext, field core.FieldName, query interface{}) ([]core.PostingIterator, error) {
-	term, ok := query.(string)
-	if !ok {
-		return nil, fmt.Errorf("dict index: query must be string, got %T", query)
+func (c DictIndex) MatchQuery(ctx *BlockContext, field core.FieldName, query core.QueryKey) error {
+	if query.Kind != core.QueryKeyString {
+		return fmt.Errorf("dict index: query must be string, got %T", query.Value())
 	}
 	if c.dict == nil {
-		return nil, nil
+		return nil
 	}
-	ref, found := c.dict.Find([]byte(term))
+	ref, found := c.dict.FindString(query.Str)
 	if !found {
-		return nil, nil
+		return nil
 	}
-	pl, err := NewPostingListAt(ctx.PostingBlock, ref)
-	if err != nil {
-		return nil, fmt.Errorf("field %s: %w", field, err)
+	if err := ctx.EmitPostingRef(ref); err != nil {
+		return fmt.Errorf("field %s: %w", field, err)
 	}
-	return []core.PostingIterator{pl.NewPostingCursor(core.NewTerm(field, term))}, nil
+	return nil
 }
 
 func init() {
 	RegisterIndex(core.IndexNameDefault, IndexDef{
+		Reader: func(b []byte) (IndexReader, error) {
+			dict, err := NewFlatDict(b)
+			if err != nil {
+				return nil, err
+			}
+			return NewDictReader(dict), nil
+		},
 		Builder: func(env BuilderEnv) IndexBuilder { return NewDictBuilder(env) },
 	})
 }
 
-// DictBuilder implements IndexBuilder for the default term-posting
-// path. It accumulates term → EntryID mappings via a SortedPostingMerger
-// and writes FlatDict + FlatPostingList blocks at Build time.
+// DictBuilder implements IndexBuilder for the default term-posting path.
 type DictBuilder struct {
 	merger *SortedPostingMerger
 }
 
 func NewDictBuilder(env BuilderEnv) IndexBuilder {
 	return &DictBuilder{
-		merger: NewSortedPostingMerger(env.MaxDistinctKeysInMemory, env.TmpDir),
+		merger: NewSortedPostingMergerFromEnv(env),
 	}
 }
 

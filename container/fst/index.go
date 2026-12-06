@@ -81,27 +81,23 @@ func stringToBytes(s string) []byte {
 // posting list, or an empty result if the term is not indexed. The posting count
 // is read from the FlatPostingList header at the resolved offset, so the FST
 // value carries only the offset.
-func (r *FSTIndex) MatchQuery(ctx segment.BlockContext, field core.FieldName, query interface{}) ([]core.PostingIterator, error) {
-	term, ok := query.(string)
-	if !ok {
-		return nil, fmt.Errorf("fst: query must be string, got %T", query)
+func (r *FSTIndex) MatchQuery(ctx *segment.BlockContext, _ core.FieldName, query core.QueryKey) error {
+	if query.Kind != core.QueryKeyString {
+		return fmt.Errorf("fst: query must be string, got %T", query.Value())
 	}
+	term := query.Str
 	if r.fst == nil {
-		return nil, nil
+		return nil
 	}
 	off, exists, err := r.lookup(term)
 	if err != nil {
-		return nil, fmt.Errorf("fst: get %q: %w", term, err)
+		return fmt.Errorf("fst: get %q: %w", term, err)
 	}
 	if !exists {
-		return nil, nil
+		return nil
 	}
-	if off > uint64(len(ctx.PostingBlock)) {
-		return nil, fmt.Errorf("fst: term %q offset %d out of range (block=%d)", term, off, len(ctx.PostingBlock))
+	if err := ctx.EmitPostingAtOffset(off); err != nil {
+		return fmt.Errorf("fst: term %q posting: %w", term, err)
 	}
-	pl, err := segment.NewFlatPostingList(ctx.PostingBlock[off:])
-	if err != nil {
-		return nil, fmt.Errorf("fst: term %q posting: %w", term, err)
-	}
-	return []core.PostingIterator{pl.NewPostingCursor(core.NewTerm(field, term))}, nil
+	return nil
 }

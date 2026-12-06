@@ -210,7 +210,7 @@ func BenchmarkSeqAdvance(b *testing.B) {
 			b.ReportAllocs()
 			var sink EntryID
 			for i := 0; i < b.N; i++ {
-				it := NewSliceIterator(WildcardTerm, entries)
+				it := NewSliceIterator(entries)
 				for _, tgt := range targets {
 					sink = it.SkipTo(tgt)
 				}

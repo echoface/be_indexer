@@ -3,32 +3,30 @@ package segment
 import (
 	"encoding/binary"
 	"fmt"
+	"sort"
 
 	"github.com/echoface/be_indexer/core"
 )
 
-// RangeBuilder accumulates interval entries and builds a RangeIndex segment
-// block at Build time.
+// RangeBuilder accumulates interval entries via SortedPostingMerger and builds
+// a RangeIndex v6 (BEIRNG3) block at Build time.
 //
-// Like the dict/mph/ac builders, it funnels every (interval, EntryID) pair
-// through a SortedPostingMerger so that accumulation past
-// BuilderEnv.MaxDistinctKeysInMemory spills sorted runs to disk instead of holding
-// the whole field in RAM. This keeps peak build memory bounded even for numeric
-// fields with tens of millions of documents. The interval [lo, hi] is used as
-// the merger key, so the merger's k-way merge naturally groups every
-// EntryID sharing the same interval — replacing the former in-memory dedup map.
+// Because encodeIntervalKey orders keys by ascending (lo, hi), MergeIter yields
+// point intervals (lo == hi) in strictly ascending lo order with all EntryIDs
+// already grouped. Build emits point postings directly during the merge stream
+// without materializing a pointEntries map or copying points into []Interval.
 type RangeBuilder struct {
-	merger *SortedPostingMerger
+	merger   *SortedPostingMerger
+	encoding PostingEncoding
 }
 
-// NewRangeBuilder creates a fresh RangeBuilder honoring the spill environment.
 func NewRangeBuilder(env BuilderEnv) IndexBuilder {
 	return &RangeBuilder{
-		merger: NewSortedPostingMerger(env.MaxDistinctKeysInMemory, env.TmpDir),
+		merger:   NewSortedPostingMergerFromEnv(env),
+		encoding: env.PostingEncoding,
 	}
 }
 
-// AddRecord receives a record and its associated EntryIDs.
 func (b *RangeBuilder) AddRecord(record any, entries []core.EntryID) error {
 	rr, ok := record.(core.RangeRecord)
 	if !ok {
@@ -41,44 +39,61 @@ func (b *RangeBuilder) AddRecord(record any, entries []core.EntryID) error {
 	return b.merger.Add(key, entries)
 }
 
-// Build merges accumulated intervals (from memory and any spilled runs) and
-// writes a RangeIndex block. It streams merged records one at a time via
-// MergeIter so the full EntryID set is not duplicated; the []Interval and the
-// range index built from it remain O(E) by nature of the interval structure.
 func (b *RangeBuilder) Build(bw BlockWriter) error {
 	it, err := b.merger.MergeIter()
 	if err != nil {
 		return err
 	}
 	defer it.Close()
-	var intervals []Interval
+
+	emitter := &postingEmitter{encoding: b.encoding}
+	var pointKeys []int64
+	var pointOff []uint64
+	var ranges []Interval
+	ptSet := make(map[int64]struct{})
+	hasAny := false
+
 	for it.Next() {
 		rec := it.Record()
+		if len(rec.Entries) == 0 {
+			continue
+		}
+		hasAny = true
 		lo, hi := decodeIntervalKey(rec.Key)
+		if lo == hi {
+			sort.Slice(rec.Entries, func(i, j int) bool { return rec.Entries[i] < rec.Entries[j] })
+			off, err := emitter.emit(rec.Entries)
+			if err != nil {
+				return err
+			}
+			pointKeys = append(pointKeys, lo)
+			pointOff = append(pointOff, off)
+			continue
+		}
+		ptSet[lo] = struct{}{}
+		ptSet[hi] = struct{}{}
 		for _, eid := range rec.Entries {
-			intervals = append(intervals, Interval{Lo: lo, Hi: hi, Entry: eid})
+			ranges = append(ranges, Interval{Lo: lo, Hi: hi, Entry: eid})
 		}
 	}
 	if err := it.Err(); err != nil {
 		return err
 	}
-	if len(intervals) == 0 {
+	if !hasAny {
 		return nil
 	}
-	data, err := BuildRangeIndex(intervals)
+
+	nodes, err := buildRangeTreeNodes(ranges, ptSet, emitter)
 	if err != nil {
 		return err
 	}
+	data := encodeRangeIndex(nodes, pointKeys, pointOff, emitter.region)
 	if len(data) == 0 {
 		return nil
 	}
 	return bw.WriteBlock(core.IndexNameExtendRange, data)
 }
 
-// encodeIntervalKey packs [lo, hi] into a fixed 16-byte merger key. Each
-// int64 is stored big-endian with its sign bit flipped so that bytewise
-// comparison matches signed-integer ordering; this keeps spilled runs sorted in
-// a stable, meaningful order and lets the merger group identical intervals.
 func encodeIntervalKey(lo, hi int64) []byte {
 	var buf [16]byte
 	binary.BigEndian.PutUint64(buf[0:8], uint64(lo)^(1<<63))
@@ -86,7 +101,6 @@ func encodeIntervalKey(lo, hi int64) []byte {
 	return buf[:]
 }
 
-// decodeIntervalKey reverses encodeIntervalKey.
 func decodeIntervalKey(k []byte) (lo, hi int64) {
 	lo = int64(binary.BigEndian.Uint64(k[0:8]) ^ (1 << 63))
 	hi = int64(binary.BigEndian.Uint64(k[8:16]) ^ (1 << 63))

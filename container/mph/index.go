@@ -56,22 +56,21 @@ func stringToBytes(s string) []byte {
 	return unsafe.Slice(unsafe.StringData(s), len(s))
 }
 
-func (r *MPHIndex) MatchQuery(ctx segment.BlockContext, field core.FieldName, query interface{}) ([]core.PostingIterator, error) {
-	term, ok := query.(string)
-	if !ok {
-		return nil, fmt.Errorf("mph: query must be string, got %T", query)
+func (r *MPHIndex) MatchQuery(ctx *segment.BlockContext, _ core.FieldName, query core.QueryKey) error {
+	if query.Kind != core.QueryKeyString {
+		return fmt.Errorf("mph: query must be string, got %T", query.Value())
 	}
+	term := query.Str
 	val := r.chd.Get(stringToBytes(term))
 	if val == nil {
-		return nil, nil
+		return nil
 	}
 	ref, err := decodePostingRef(val)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	pl, err := segment.NewPostingListAt(ctx.PostingBlock, ref)
-	if err != nil {
-		return nil, fmt.Errorf("mph: term %q posting: %w", term, err)
+	if err := ctx.EmitPostingRef(ref); err != nil {
+		return fmt.Errorf("mph: term %q posting: %w", term, err)
 	}
-	return []core.PostingIterator{pl.NewPostingCursor(core.NewTerm(field, term))}, nil
+	return nil
 }

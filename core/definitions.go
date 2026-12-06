@@ -3,9 +3,9 @@
 package core
 
 import (
+	"context"
 	"errors"
 	"fmt"
-	"reflect"
 )
 
 // --------------------------------------------------------------------------------
@@ -29,6 +29,7 @@ var (
 	ErrFieldIndexMissing        = errors.New("field index missing")
 	ErrNilResultCollector       = errors.New("result collector is nil")
 	ErrDuplicateResultCollector = errors.New("cannot specify collector twice")
+	ErrQueryStepLimitExceeded   = errors.New("query step limit exceeded")
 )
 
 // --------------------------------------------------------------------------------
@@ -45,14 +46,44 @@ type FieldOption struct {
 // field's sole logical identity; FieldOption contains behavior only.
 type Schema map[FieldName]FieldOption
 
-// IndexerSettings holds per-field configuration for an index.
-type IndexerSettings struct {
-	FieldConfig Schema
-}
-
 // RangeRecord is the build-side interval record for ext_range containers.
 type RangeRecord struct {
 	Lo, Hi int64
+}
+
+// QueryKeyKind discriminates typed query values so string and int64 lookups
+// pass through encoding and container dispatch without boxing into any.
+type QueryKeyKind uint8
+
+const (
+	QueryKeyAny QueryKeyKind = iota
+	QueryKeyString
+	QueryKeyInt64
+)
+
+// QueryKey is a zero-boxing physical query lookup value produced by a
+// PredicateEncoder and consumed by an IndexReader.
+type QueryKey struct {
+	Kind QueryKeyKind
+	Str  string
+	Int  int64
+	Any  any
+}
+
+func StringQueryKey(s string) QueryKey { return QueryKey{Kind: QueryKeyString, Str: s} }
+func Int64QueryKey(v int64) QueryKey   { return QueryKey{Kind: QueryKeyInt64, Int: v} }
+func AnyQueryKey(v any) QueryKey       { return QueryKey{Kind: QueryKeyAny, Any: v} }
+
+// Value returns the underlying value as any (primarily for diagnostics/Explain).
+func (k QueryKey) Value() any {
+	switch k.Kind {
+	case QueryKeyString:
+		return k.Str
+	case QueryKeyInt64:
+		return k.Int
+	default:
+		return k.Any
+	}
 }
 
 // --------------------------------------------------------------------------------
@@ -121,7 +152,12 @@ type FieldErrorObserver interface {
 
 // RetrieveContext carries query-time state.
 type RetrieveContext struct {
-	DumpStepInfo bool
+	// Ctx enables cooperative cancellation and timeout enforcement during
+	// retrieval. Checked periodically in matchConjunctions to avoid per-step overhead.
+	Ctx context.Context
+	// MaxSteps caps the number of matchConjunctions loop iterations; <= 0 disables.
+	// Exceeding MaxSteps aborts retrieval with ErrQueryStepLimitExceeded.
+	MaxSteps int
 	// StrictQuery controls how per-field query errors (encoder or container
 	// lookup failures) are handled. Default (false) is lenient: an errored field
 	// is skipped and retrieval continues. When
@@ -151,7 +187,7 @@ func NewRetrieveCtx(ass Assignments, opts ...QueryOption) RetrieveContext {
 // Posting Iterators (the core retrieval abstraction)
 // --------------------------------------------------------------------------------
 
-// Term names a (field, value) pair for debugging.
+// Term names a (field, value) pair for diagnostics and Explain output.
 type Term struct {
 	Field FieldName
 	Value any
@@ -160,11 +196,10 @@ type Term struct {
 var WildcardTerm = NewTerm(WildcardFieldName, 0)
 
 // PostingIterator is the minimal cursor abstraction for a single posting list.
-// Both in-memory (SliceIterator) and mmap (flatPostingCursor) implement this.
+// Both in-memory (SliceIterator) and mmap (FlatPostingCursor) implement this.
 type PostingIterator interface {
 	Current() EntryID
 	SkipTo(target EntryID) EntryID
-	Term() Term
 	// ReachEnd reports whether the iterator has exhausted its posting list.
 	ReachEnd() bool
 }
@@ -182,7 +217,6 @@ func (key *Term) String() string {
 	case int8, int16, int, int32, int64, uint8, uint16, uint, uint32, uint64:
 		return fmt.Sprintf("[%s,%d]", key.Field, v)
 	default:
-		fmt.Println("unknown type", reflect.TypeOf(key.Value).String())
+		return fmt.Sprintf("[%s,%+v]", key.Field, key.Value)
 	}
-	return fmt.Sprintf("[%s,%+v]", key.Field, key.Value)
 }

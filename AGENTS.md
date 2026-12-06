@@ -18,9 +18,9 @@
 | **Field** | `FieldName` | 规则、Schema 和查询中的字段名；是 `string` 的别名。 |
 | **K (Include count)** | `Conjunction.IncludeCount()` / `ConjID.IncludeCount()` | 合法 Conjunction 中的 **Include** 约束数量（每字段最多一个）。编码在 ConjID bits 52-59、EntryID bits 56-63，使排序后的 EntryID 天然按 K 分组，无需物理分桶；`FieldCount()` 另统计全部字段数。 |
 | **Z-Entry (Wildcard)** | `WildcardFieldName = "_Z_"` | K=0 的 Conjunction 产生的 EntryID。无 Include 约束，始终产生候选，但仍可被 Exclude 否决。索引引擎和段存储中统称为 wildcard。 |
-| **ConjID** | `ConjID` | 描述一个 Conjunction 身份的 64 位整数，编码了 K、DocID、子句 Index 和负号位。 |
-| **EntryID** | `EntryID` | Conjunction 与 Include/Exclude 极性的排序键，同一个键可出现在不同 Posting List 中，不包含字段或 term 身份。K 编码在 bits 56-63。 |
-| **Posting List** | `PostingIterator` | `core` 包中的倒排迭代器接口，`SliceIterator`（内存）和 `flatPostingCursor`（mmap）均实现此接口。`FieldCursor` 封装若干个 PostingIterator 做多路归并。 |
+| **ConjID** | `ConjID` | 描述一个 Conjunction 身份的 64 位整数（Segment v6）：`[reserved(4) \| K(8) \| biasedDocID(44) \| index(8)]`。 |
+| **EntryID** | `EntryID` | Conjunction 与 Include/Exclude 极性的排序键：`[K(8) \| biasedDocID(44) \| index(8) \| reserved(3) \| incl(1)]`。同 K 内 DocID 严格按有符号升序连续排列。 |
+| **Posting List** | `PostingIterator` | `core` 包中的极简倒排迭代器接口（`Current`/`SkipTo`/`ReachEnd`），`SliceIterator` 与池化的 `FlatPostingCursor`（Raw）/ `PackedPostingCursor`（Block128）均实现此接口。 |
 
 ## Build & Test
 
@@ -51,8 +51,10 @@ go vet ./...
 ### 2. Architecture & Design
 该项目采用了强类型的读写分离架构，依赖关系单向向下，严禁反向依赖：
 - **`builder`**: 包含 `BuildSegmentFromDocs`，负责将 `Document` 打平解析并推入 Segment 构建器。
-- **`segment`**: 包含 `SegmentBuilder`（统一构建器：按 `SegmentBuilderOptions` 选择全内存或溢写外部排序，两种配置输出字节一致）和 `SegmentReader`（校验后读取；对齐的 little-endian posting/AC 数组可零拷贝）。通过 `FlatDict` 和 `FlatPostingList` 实现高密集度存储。通过 `IndexReader`/`IndexBuilder` 接口 + `RegisterIndex` 注册表支持可插拔索引容器（内置 `ac_matcher`、`ext_range`）。
-- **`engine`**: 包含 `BooleanEngine` 和底层的 `matchConjunctions` 算法，在不触碰任何物理布局的情况下基于 `FieldCursor` 完成求交运算。通过 `SchemaCodec` 将 Assignment 编码为 `EncodedQuery{Value}`，再由预解析的 `ResolvedField.MatchQuery` 按 `IndexType` 调用容器，支持自定义容器类型。
+- **`segment`**: 包含 `SegmentBuilder`（统一构建器：按 `SegmentBuilderOptions.MaxBufferBytes` 字节预算选择全内存或带缓冲的外部排序，支持 `PostingEncoding` 与 `FieldPostingEncodings` 选择 Raw 或 Block128 倒排块压缩，输出 Segment v6）和 `SegmentReader`（校验后读取；对齐的 little-endian posting、Block128 Skip Table、`FlatDict`、`RangeIndex` (`BEIRNG3`) 和 AC 数组均为零拷贝 mmap）。通过 `IndexReader`/`IndexBuilder` 接口 + `sync.RWMutex` 保护的 `RegisterIndex` 注册表支持可插拔索引容器（`default`、`ac_matcher`、`ext_range` 等）。
+- **`engine`**: 包含 `BooleanEngine`、`CompositeEngine`（共享一次查询编码，Top-K 优先跑 Delta 预热阈值）和 `matchConjunctions` 算法（支持 `WithContext`/`WithMaxSteps` 取消与步数护栏、Doc 级整组跳过）。通过 `SchemaCodec` 与零装箱 `core.QueryKey` 路由至 `ResolvedField.MatchQueryInto`。支持向前兼容的增量 Schema 演进（运行时 Schema 可为旧段 Schema 的超集）。
+- **`expr`**: 布尔 AST → DNF 编译器（支持 De Morgan 下推、同字段区间交集合并、矛盾子句剪枝与子句上限保护）。
+- **`oracle`**: 参考求值器与 Schema-aware `ExplainDocument` 诊断引擎。
 - **`core`**: 处于依赖最底层，定义基础类型、ID 位元结构、游标算法、collector 和评分原语。`builder` 与 `engine` 均依赖 `parser` 和 `segment`，两者互不依赖；`parser` 不依赖 `segment`。
 
 ### 3. Error Handling
@@ -147,7 +149,8 @@ go vet ./...
 │   ├── segment_reader.go   # SegmentReader (mmap/heap backing)
 │   ├── field_index.go      # IndexReader/IndexBuilder 接口 + RegisterIndex 注册表
 │   ├── flat_dict.go        # FlatDict
-│   └── posting_list.go     # FlatPostingList
+│   ├── posting_list.go     # FlatPostingList, CursorSink
+│   └── posting_block128.go # Block128 块压缩编解码器、校验器与 PackedPostingCursor
 ├── core/                   # 基础接口、结构与 ID 编码
 │   ├── id_types.go         # ConjID / EntryID 编解码
 │   ├── document.go         # Document, Conjunction

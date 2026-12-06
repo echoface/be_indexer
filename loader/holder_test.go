@@ -28,8 +28,8 @@ func writeSimpleIndex(t *testing.T, root, manifestName string, docValue int, gen
 		IndexName:       "test-index",
 		Generation:      generation,
 		SchemaHash:      loaderSchemaHash(t),
-		FormatVersion:   manifest.FormatVersionSegmentV5,
-		PostingEncoding: "conjid64-entryid64-v1",
+		FormatVersion:   manifest.FormatVersionSegmentV6,
+		PostingEncoding: "conjid64-entryid64-v6",
 		Full: manifest.FullIndexDescriptor{
 			Generation:        generation,
 			SnapshotWatermark: generation,

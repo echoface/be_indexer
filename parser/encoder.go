@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/echoface/be_indexer/core"
 	"github.com/echoface/be_indexer/util"
@@ -18,9 +19,14 @@ type EncodedRecord struct {
 }
 
 // EncodedQuery is the query-side physical representation of one assignment.
-// Value is container-defined and passed directly to IndexReader.MatchQuery.
-type EncodedQuery struct {
-	Value any
+// Using core.QueryKey avoids interface boxing for string and int64 lookups.
+type EncodedQuery = core.QueryKey
+
+// AssignmentAppender is an optional fast-path interface implemented by encoders
+// that can append encoded queries directly into a caller-owned scratch slice
+// with zero per-call slice allocation.
+type AssignmentAppender interface {
+	AppendAssignment(value interface{}, dst []EncodedQuery) ([]EncodedQuery, error)
 }
 
 // PredicateEncoder is the single translation boundary between business values
@@ -107,7 +113,10 @@ func (c *SchemaCodec) Fields() []FieldCodec {
 // EncoderFactory constructs a PredicateEncoder from a field and its option.
 type EncoderFactory func(field core.FieldName, option core.FieldOption) (PredicateEncoder, error)
 
-var predicateEncoderFactories = map[string]EncoderFactory{}
+var (
+	predicateEncoderMu        sync.RWMutex
+	predicateEncoderFactories = map[string]EncoderFactory{}
+)
 
 func init() {
 	RegisterPredicateEncoder(core.IndexNameDefault, func(core.FieldName, core.FieldOption) (PredicateEncoder, error) {
@@ -121,9 +130,10 @@ func init() {
 }
 
 // RegisterPredicateEncoder installs or replaces the encoder factory for an
-// index type. New physical index types should register here instead of
-// adding builder/engine switch branches.
+// index type. Safe for concurrent use.
 func RegisterPredicateEncoder(container string, factory EncoderFactory) {
+	predicateEncoderMu.Lock()
+	defer predicateEncoderMu.Unlock()
 	predicateEncoderFactories[container] = factory
 }
 
@@ -137,7 +147,9 @@ func NewPredicateEncoder(field core.FieldName, option core.FieldOption) (Predica
 		return nil, err
 	}
 	encoder := normalized.Encoder
+	predicateEncoderMu.RLock()
 	factory, ok := predicateEncoderFactories[encoder]
+	predicateEncoderMu.RUnlock()
 	if !ok || factory == nil {
 		return nil, fmt.Errorf("%w: %s", core.ErrUnknownContainer, encoder)
 	}
@@ -178,16 +190,28 @@ func (e ExactTermEncoder) EncodeConstraint(expr *core.Constraint) ([]EncodedReco
 }
 
 func (e ExactTermEncoder) EncodeAssignment(value interface{}) ([]EncodedQuery, error) {
+	return e.AppendAssignment(value, nil)
+}
+
+func (e ExactTermEncoder) AppendAssignment(value interface{}, dst []EncodedQuery) ([]EncodedQuery, error) {
+	if fast, ok := e.tokenizer.(fastQueryTokenizer); ok {
+		return fast.appendAssignKeys(value, dst)
+	}
 	terms, err := e.tokenizer.TokenizeAssign(value)
 	if err != nil {
-		return nil, err
+		return dst, err
 	}
 	terms = util.DistinctString(terms)
-	out := make([]EncodedQuery, 0, len(terms))
 	for _, term := range terms {
-		out = append(out, EncodedQuery{Value: term})
+		dst = append(dst, core.StringQueryKey(term))
 	}
-	return out, nil
+	return dst, nil
+}
+
+// fastQueryTokenizer lets built-in tokenizers append string QueryKeys straight
+// into the engine's scratch slice without intermediate []int64 or []string allocs.
+type fastQueryTokenizer interface {
+	appendAssignKeys(v interface{}, dst []EncodedQuery) ([]EncodedQuery, error)
 }
 
 // RangeEncoder translates range predicates into closed integer intervals and
@@ -210,11 +234,29 @@ func (RangeEncoder) EncodeConstraint(expr *core.Constraint) ([]EncodedRecord, er
 }
 
 func (RangeEncoder) EncodeAssignment(value interface{}) ([]EncodedQuery, error) {
-	point, err := ParseRangePoint(value)
-	if err != nil {
-		return nil, err
+	return (RangeEncoder{}).AppendAssignment(value, nil)
+}
+
+func (RangeEncoder) AppendAssignment(value interface{}, dst []EncodedQuery) ([]EncodedQuery, error) {
+	// Zero-alloc fast path for single scalar integers (most common range query).
+	switch v := value.(type) {
+	case nil:
+		return dst, nil
+	case int:
+		return append(dst, core.Int64QueryKey(int64(v))), nil
+	case int64:
+		return append(dst, core.Int64QueryKey(v)), nil
+	case int32:
+		return append(dst, core.Int64QueryKey(int64(v))), nil
 	}
-	return []EncodedQuery{{Value: point}}, nil
+	points, err := ParseRangePoints(value)
+	if err != nil {
+		return dst, err
+	}
+	for _, pt := range points {
+		dst = append(dst, core.Int64QueryKey(pt))
+	}
+	return dst, nil
 }
 
 // ACEncoder translates build-side patterns and query-side text for the AC
@@ -242,12 +284,19 @@ func (ACEncoder) EncodeConstraint(expr *core.Constraint) ([]EncodedRecord, error
 }
 
 func (ACEncoder) EncodeAssignment(value interface{}) ([]EncodedQuery, error) {
+	return (ACEncoder{}).AppendAssignment(value, nil)
+}
+
+func (ACEncoder) AppendAssignment(value interface{}, dst []EncodedQuery) ([]EncodedQuery, error) {
+	if s, ok := value.(string); ok {
+		return append(dst, core.StringQueryKey(s)), nil
+	}
 	parts, err := ValuesToStrings(value)
 	if err != nil {
-		return nil, err
+		return dst, err
 	}
 	if len(parts) == 0 {
-		return nil, nil
+		return dst, nil
 	}
-	return []EncodedQuery{{Value: strings.Join(parts, " ")}}, nil
+	return append(dst, core.StringQueryKey(strings.Join(parts, " "))), nil
 }

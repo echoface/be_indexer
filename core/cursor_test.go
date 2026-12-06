@@ -14,7 +14,7 @@ func TestFieldCursorSkipTo_DuplicateHeads(t *testing.T) {
 	shared := []EntryID{10, 10, 10, 30, 50}
 	iters := make([]PostingIterator, len(shared))
 	for i, eid := range shared {
-		iters[i] = NewSliceIterator(NewTerm("f", 0), []EntryID{eid, 100})
+		iters[i] = NewSliceIterator([]EntryID{eid, 100})
 	}
 	fc := NewFieldCursor(iters...)
 
@@ -35,8 +35,7 @@ func TestFieldCursorSkipTo_DuplicateHeads(t *testing.T) {
 func TestFieldCursorsSort_AllocationFree(t *testing.T) {
 	fcs := NewFieldCursors(8)
 	for i := 0; i < 8; i++ {
-		fcs.Append(NewFieldCursor(NewSliceIterator(
-			NewTerm("f", 0), []EntryID{EntryID(i * 3)},
+		fcs.Append(NewFieldCursor(NewSliceIterator([]EntryID{EntryID(i * 3)},
 		)))
 	}
 	fcs.items[0], fcs.items[7] = fcs.items[7], fcs.items[0]
@@ -64,7 +63,7 @@ func BenchmarkFieldCursorSkipTo_DuplicateHeads(b *testing.B) {
 			for i := 0; i < b.N; i++ {
 				iters := make([]PostingIterator, n)
 				for j := range iters {
-					iters[j] = NewSliceIterator(NewTerm("f", 0), eids)
+					iters[j] = NewSliceIterator(eids)
 				}
 				fc := NewFieldCursor(iters...)
 				for target := EntryID(0); target < 512; target += 4 {

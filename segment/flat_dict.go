@@ -5,25 +5,25 @@ import (
 	"encoding/binary"
 	"fmt"
 	"sort"
+	"unsafe"
 )
 
-// FlatDict is a minimal memory-mappable term dictionary mapping each term to a
+// FlatDict is a zero-copy memory-mappable term dictionary mapping each term to a
 // PostingRef (posting list offset + entry count).
 //
-// Layout:
+// Layout (8-byte aligned inside Segment v6):
 //
 //	[Count          (uint32)]
 //	[TermDataOffset (uint32)] - byte offset where the term string area begins
-//	repeated Count times, sorted by term:
+//	repeated Count times (starting at offset 8 -> 8-byte aligned!), sorted by term:
 //	  [KeyOffset     (uint32)]   - byte offset of the term string within the block
 //	  [PostingCount  (uint32)]   - number of EntryIDs in this term's posting list
 //	  [PostingOffset (uint64)]   - block-relative offset of the posting list header
 //	[TermData string bytes ...]
 //
-// Carrying PostingCount lets the reader build a posting cursor directly via
-// PostingRef without re-reading the posting list count header. Terms are stored
-// in lexical order so Find can binary-search and derive each term's end offset
-// from the next item's KeyOffset.
+// On aligned little-endian hosts, items are borrowed directly from the mapped
+// byte slice via unsafe.Slice (zero heap allocation on open). Big-endian or
+// unaligned inputs decode explicitly into an owned slice.
 type FlatDict struct {
 	b     []byte
 	count uint32
@@ -39,10 +39,12 @@ type dictItem struct {
 	postingOff   uint64
 }
 
+const dictItemDirectMapSafe = unsafe.Sizeof(dictItem{}) == flatDictItemSize &&
+	unsafe.Offsetof(dictItem{}.keyOffset) == 0 &&
+	unsafe.Offsetof(dictItem{}.postingCount) == 4 &&
+	unsafe.Offsetof(dictItem{}.postingOff) == 8
+
 // EncodeFlatDict serializes a term -> PostingRef map into the FlatDict layout.
-// It returns an error when the term count or the term-string area would overflow
-// the uint32 offsets in the layout, so an oversized dictionary fails the build
-// rather than writing silently-truncated offsets.
 func EncodeFlatDict(dict map[string]PostingRef) ([]byte, error) {
 	keys := make([]string, 0, len(dict))
 	for k := range dict {
@@ -61,8 +63,6 @@ func EncodeFlatDict(dict map[string]PostingRef) ([]byte, error) {
 		stringsSize += len(k)
 	}
 
-	// termDataOffset and every per-item KeyOffset are uint32 block-relative
-	// offsets; the whole block (items area + strings) must fit under 4 GiB.
 	if _, err := checkedU32(flatDictHeaderSize+itemsAreaSize+stringsSize, "flat dict block size"); err != nil {
 		return nil, err
 	}
@@ -88,7 +88,29 @@ func EncodeFlatDict(dict map[string]PostingRef) ([]byte, error) {
 	return buf, nil
 }
 
-// NewFlatDict creates a dictionary from mapped bytes.
+func mapDictItems(raw []byte, count uint32, littleEndian bool) []dictItem {
+	if count == 0 {
+		return nil
+	}
+	if littleEndian && dictItemDirectMapSafe {
+		ptr := unsafe.Pointer(&raw[0])
+		if uintptr(ptr)%8 == 0 {
+			return unsafe.Slice((*dictItem)(ptr), int(count))
+		}
+	}
+	items := make([]dictItem, count)
+	for i := 0; i < int(count); i++ {
+		off := i * flatDictItemSize
+		items[i] = dictItem{
+			keyOffset:    binary.LittleEndian.Uint32(raw[off : off+4]),
+			postingCount: binary.LittleEndian.Uint32(raw[off+4 : off+8]),
+			postingOff:   binary.LittleEndian.Uint64(raw[off+8 : off+16]),
+		}
+	}
+	return items
+}
+
+// NewFlatDict maps and validates a FlatDict block.
 func NewFlatDict(b []byte) (*FlatDict, error) {
 	if len(b) < flatDictHeaderSize {
 		return nil, fmt.Errorf("truncated flat dict header")
@@ -104,14 +126,8 @@ func NewFlatDict(b []byte) (*FlatDict, error) {
 		return nil, fmt.Errorf("invalid flat dict block size")
 	}
 
-	items := make([]dictItem, count)
-	for i := 0; i < int(count); i++ {
-		offset := flatDictHeaderSize + i*flatDictItemSize
-		items[i] = dictItem{
-			keyOffset:    binary.LittleEndian.Uint32(b[offset : offset+4]),
-			postingCount: binary.LittleEndian.Uint32(b[offset+4 : offset+8]),
-			postingOff:   binary.LittleEndian.Uint64(b[offset+8 : offset+16]),
-		}
+	items := mapDictItems(b[flatDictHeaderSize:expectedMinLen], count, nativeLittleEndian)
+	for i := range items {
 		start := items[i].keyOffset
 		if start < termDataOffset || uint64(start) > uint64(len(b)) || (i == 0 && start != termDataOffset) {
 			return nil, fmt.Errorf("invalid flat dict key offset at item %d", i)
@@ -135,6 +151,14 @@ func NewFlatDict(b []byte) (*FlatDict, error) {
 		count: count,
 		items: items,
 	}, nil
+}
+
+// FindString looks up term without allocating a []byte copy even for long terms.
+func (d *FlatDict) FindString(term string) (PostingRef, bool) {
+	if len(term) == 0 {
+		return d.Find(nil)
+	}
+	return d.Find(unsafe.Slice(unsafe.StringData(term), len(term)))
 }
 
 // Find returns the PostingRef for the given term, or false if not found.

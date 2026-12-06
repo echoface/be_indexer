@@ -91,7 +91,7 @@ func TestBuilderRangeRoundTrip(t *testing.T) {
 			Write() error
 		}
 		if spill {
-			sink = mustSegmentBuilder(t, buf, SegmentBuilderOptions{MaxDistinctKeysInMemory: 1, TmpDir: t.TempDir()})
+			sink = mustSegmentBuilder(t, buf, SegmentBuilderOptions{MaxBufferBytes: 64, TmpDir: t.TempDir()})
 		} else {
 			sink = NewInMemorySegmentBuilder(buf)
 		}
@@ -170,7 +170,7 @@ func TestBuilderReaderV5MetadataWildcardsAndChecksum(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if reader.Version() != SegmentVersionV5 {
+	if reader.Version() != SegmentVersionV6 {
 		t.Fatalf("version mismatch: %d", reader.Version())
 	}
 	expectedHash, err := core.ComputeSchemaHash(core.Schema{"age": {}})
@@ -367,7 +367,7 @@ func TestNewSegmentReaderDisabledChecksumModeStillValidatesMetadata(t *testing.T
 func corruptSegmentWithBlock(block BlockDef) []byte {
 	metaOffset := uint64(len(MagicNumber))
 	badMeta := MetaBlock{
-		Version:  SegmentVersionV5,
+		Version:  SegmentVersionV6,
 		DocCount: 1,
 		Fields:   []FieldMetadata{{Name: "age", IndexType: core.IndexNameDefault, Encoder: core.IndexNameDefault}},
 		BlockIndex: map[string]BlockDef{

@@ -33,7 +33,7 @@ var (
 	ErrTooManyMutations = builder.ErrTooManyMutations
 )
 
-// BuildSegment compiles a document corpus into one Segment v5. The caller owns w.
+// BuildSegment compiles a document corpus into one Segment v6. The caller owns w.
 func BuildSegment(w io.Writer, fields Schema, docs []*Document, opts BuildSegmentOptions) error {
 	return builder.BuildSegmentFromDocs(w, fields, docs, opts)
 }

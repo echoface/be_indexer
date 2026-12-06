@@ -7,12 +7,15 @@ type (
 	SegmentReaderOptions   = segment.ReaderOptions
 	OpenSegmentFileOptions = segment.OpenFileOptions
 	BlockChecksumMode      = segment.BlockChecksumMode
+	PostingEncoding        = segment.PostingEncoding
 )
 
 const (
-	SegmentVersionV5      = segment.SegmentVersionV5
-	BlockChecksumOnOpen   = segment.BlockChecksumOnOpen
-	BlockChecksumDisabled = segment.BlockChecksumDisabled
+	SegmentVersionV6        = segment.SegmentVersionV6
+	BlockChecksumOnOpen     = segment.BlockChecksumOnOpen
+	BlockChecksumDisabled   = segment.BlockChecksumDisabled
+	PostingEncodingRaw      = segment.PostingEncodingRaw
+	PostingEncodingBlock128 = segment.PostingEncodingBlock128
 )
 
 // NewSegmentReader validates immutable caller-owned bytes and borrows their storage.

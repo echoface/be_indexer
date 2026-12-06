@@ -44,15 +44,15 @@ func TestRangeReaderStructuralValidation(t *testing.T) {
 			"invalid leaf marker":   encodeRangeIndex([]nodeRecord{{left: -2, right: -2}}, nil, nil, nil),
 			"unreachable node":      encodeRangeIndex([]nodeRecord{{left: -1, right: -1}, {left: -1, right: -1}}, nil, nil, nil),
 			"bad posting":           encodeRangeIndex([]nodeRecord{{left: -1, right: -1, postOff: 9}}, nil, nil, nil),
-			"point without posting": encodeRangeIndex(nil, []int64{1}, []uint32{0}, nil),
-			"point offset overflow": encodeRangeIndex(nil, []int64{1}, []uint32{math.MaxUint32}, nil),
+			"point without posting": encodeRangeIndex(nil, []int64{1}, []uint64{0}, nil),
+			"point offset overflow": encodeRangeIndex(nil, []int64{1}, []uint64{math.MaxUint64}, nil),
 		}
 		pl, err := EncodeFlatPostingList([]core.EntryID{mkE(1, 1)})
 		So(err, ShouldBeNil)
-		cases["unsorted points"] = encodeRangeIndex(nil, []int64{2, 1}, []uint32{1, 1}, pl)
-		cases["duplicate points"] = encodeRangeIndex(nil, []int64{1, 1}, []uint32{1, 1}, pl)
-		cases["unaligned posting"] = encodeRangeIndex(nil, []int64{1}, []uint32{2}, pl)
-		cases["truncated posting"] = encodeRangeIndex(nil, []int64{1}, []uint32{1}, pl[:8])
+		cases["unsorted points"] = encodeRangeIndex(nil, []int64{2, 1}, []uint64{1, 1}, pl)
+		cases["duplicate points"] = encodeRangeIndex(nil, []int64{1, 1}, []uint64{1, 1}, pl)
+		cases["unaligned posting"] = encodeRangeIndex(nil, []int64{1}, []uint64{2}, pl)
+		cases["truncated posting"] = encodeRangeIndex(nil, []int64{1}, []uint64{1}, pl[:8])
 		oversize := encodeRangeIndex(nil, nil, nil, nil)
 		binary.LittleEndian.PutUint32(oversize[8:12], math.MaxUint32)
 		cases["overflowing node count"] = oversize
@@ -69,7 +69,7 @@ func TestRangeReaderStructuralValidation(t *testing.T) {
 		ri, err := NewRangeReader(data)
 		So(err, ShouldBeNil)
 		for _, q := range []int64{math.MinInt64, 0, math.MaxInt64} {
-			iters, err := ri.Stab("a", q)
+			iters, err := ri.Stab(q)
 			So(err, ShouldBeNil)
 			So(len(iters), ShouldEqual, 1)
 			So(iters[0].Current(), ShouldEqual, mkE(1, 7))
@@ -148,7 +148,7 @@ func FuzzRangeReader(f *testing.F) {
 		if err != nil {
 			return
 		}
-		iters, err := ri.Stab("a", q)
+		iters, err := ri.Stab(q)
 		if err != nil {
 			t.Fatalf("accepted reader failed query: %v", err)
 		}

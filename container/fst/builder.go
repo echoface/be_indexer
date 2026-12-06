@@ -37,10 +37,10 @@ type termOffset struct {
 	offset uint64
 }
 
-// NewFSTBuilder creates a fresh FSTBuilder honoring the spill environment.
+// NewFSTBuilder creates a fresh FSTBuilder honoring the spill and encoding environment.
 func NewFSTBuilder(env segment.BuilderEnv) *FSTBuilder {
 	return &FSTBuilder{
-		merger: segment.NewSortedPostingMerger(env.MaxDistinctKeysInMemory, env.TmpDir),
+		merger: segment.NewSortedPostingMergerFromEnv(env),
 	}
 }
 

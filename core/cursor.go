@@ -1,26 +1,16 @@
 package core
 
-import (
-	"container/heap"
-)
-
-// SliceIterator a wrap for slice EntryID
+// SliceIterator wraps an in-memory sorted slice of EntryIDs.
 type SliceIterator struct {
 	cursor int
-	term   Term
 	EIDs   []EntryID
 }
 
-func NewSliceIterator(term Term, eids []EntryID) *SliceIterator {
+func NewSliceIterator(eids []EntryID) *SliceIterator {
 	return &SliceIterator{
 		cursor: 0,
-		term:   term,
 		EIDs:   eids,
 	}
-}
-
-func (s *SliceIterator) Term() Term {
-	return s.term
 }
 
 func (s *SliceIterator) Current() EntryID {
@@ -69,44 +59,28 @@ func (s *SliceIterator) ReachEnd() bool {
 	return s.cursor >= len(s.EIDs)
 }
 
-// iterHeap is a min-heap of PostingIterator ordered by Current() EntryID.
-// It replaces sort.Slice in FieldCursor, reducing SkipTo from O(n log n) to O(log n).
-type iterHeap []PostingIterator
-
-func (h iterHeap) Len() int           { return len(h) }
-func (h iterHeap) Less(i, j int) bool { return h[i].Current() < h[j].Current() }
-func (h iterHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
-func (h *iterHeap) Push(x any)        { *h = append(*h, x.(PostingIterator)) }
-func (h *iterHeap) Pop() any {
-	old := *h
-	n := len(old)
-	x := old[n-1]
-	*h = old[:n-1]
-	return x
-}
-
-// FieldCursor maintains a heap-ordered set of PostingIterators. The minimum
-// EntryID is always at the top.
+// FieldCursor maintains a min-heap of PostingIterators ordered by Current() EntryID.
+// The minimum EntryID is always at index 0. Typed heap operations avoid container/heap
+// interface dispatch, and single-iterator cursors bypass the heap entirely.
 type FieldCursor struct {
-	Iters iterHeap
+	Iters []PostingIterator
 }
 
 func NewFieldCursor(iters ...PostingIterator) FieldCursor {
-	fc := FieldCursor{Iters: make(iterHeap, 0, len(iters))}
+	fc := FieldCursor{Iters: make([]PostingIterator, 0, len(iters))}
 	for _, it := range iters {
 		if it != nil && !it.Current().IsEnd() {
 			fc.Iters = append(fc.Iters, it)
 		}
 	}
-	heap.Init(&fc.Iters)
+	fc.heapify()
 	return fc
 }
 
-// Reset reinitializes the cursor from iters, reusing the existing heap backing
-// array. It is the pooling counterpart of NewFieldCursor.
+// Reset reinitializes the cursor from iters, reusing the existing backing array.
 func (f *FieldCursor) Reset(iters ...PostingIterator) {
 	if cap(f.Iters) < len(iters) {
-		f.Iters = make(iterHeap, 0, len(iters))
+		f.Iters = make([]PostingIterator, 0, len(iters))
 	}
 	f.Iters = f.Iters[:0]
 	for _, it := range iters {
@@ -114,7 +88,36 @@ func (f *FieldCursor) Reset(iters ...PostingIterator) {
 			f.Iters = append(f.Iters, it)
 		}
 	}
-	heap.Init(&f.Iters)
+	f.heapify()
+}
+
+func (f *FieldCursor) heapify() {
+	n := len(f.Iters)
+	if n <= 1 {
+		return
+	}
+	for i := n/2 - 1; i >= 0; i-- {
+		f.siftDown(i)
+	}
+}
+
+func (f *FieldCursor) siftDown(i int) {
+	iters := f.Iters
+	n := len(iters)
+	for {
+		child := 2*i + 1
+		if child >= n {
+			return
+		}
+		if child+1 < n && iters[child+1].Current() < iters[child].Current() {
+			child++
+		}
+		if iters[i].Current() <= iters[child].Current() {
+			return
+		}
+		iters[i], iters[child] = iters[child], iters[i]
+		i = child
+	}
 }
 
 // Current returns the smallest current EntryID, or EndEntryID when exhausted.
@@ -126,32 +129,49 @@ func (f *FieldCursor) Current() EntryID {
 }
 
 func (f *FieldCursor) SkipTo(id EntryID) EntryID {
+	n := len(f.Iters)
+	if n == 0 {
+		return EndEntryID
+	}
+	if n == 1 {
+		it := f.Iters[0]
+		cur := it.Current()
+		if cur >= id {
+			return cur
+		}
+		next := it.SkipTo(id)
+		if next.IsEnd() {
+			f.Iters[0] = nil
+			f.Iters = f.Iters[:0]
+			return EndEntryID
+		}
+		return next
+	}
 	for len(f.Iters) > 0 {
-		if f.Iters[0].Current() >= id {
-			return f.Iters[0].Current()
+		cur := f.Iters[0].Current()
+		if cur >= id {
+			return cur
 		}
-		it := heap.Pop(&f.Iters).(PostingIterator)
-		it.SkipTo(id)
-		if it.Current().IsEnd() {
-			continue // exhausted iterator permanently leaves the heap
+		next := f.Iters[0].SkipTo(id)
+		if next.IsEnd() {
+			last := len(f.Iters) - 1
+			f.Iters[0] = f.Iters[last]
+			f.Iters[last] = nil
+			f.Iters = f.Iters[:last]
+			if last > 1 {
+				f.siftDown(0)
+			}
+			continue
 		}
-		heap.Push(&f.Iters, it)
+		f.siftDown(0)
 	}
 	return EndEntryID
 }
 
 // ReachEnd reports whether all iterators in this cursor have exhausted.
-// An empty cursor (no iterators at all) is treated as exhausted.
+// Exhausted iterators are evicted on NewFieldCursor/Reset/SkipTo, so len==0 is exact.
 func (f *FieldCursor) ReachEnd() bool {
-	if len(f.Iters) == 0 {
-		return true
-	}
-	for _, it := range f.Iters {
-		if !it.ReachEnd() {
-			return false
-		}
-	}
-	return true
+	return len(f.Iters) == 0
 }
 
 func (f *FieldCursor) DumpInfo() []string {
@@ -166,10 +186,7 @@ func (f *FieldCursor) DumpInfo() []string {
 }
 
 // FieldCursors is a wrapper over []FieldCursor ordered by current EntryID.
-// It uses insertion sort instead of sort.Slice: matchConjunctions re-sorts every
-// iteration, and the slice is almost-sorted at that point (only the first k
-// elements changed), while sort.Slice's reflect-based Swapper allocates on
-// every call.
+// It uses insertion sort because matchConjunctions leaves the slice almost sorted.
 type FieldCursors struct {
 	items []FieldCursor
 }
@@ -179,8 +196,7 @@ func NewFieldCursors(cap int) *FieldCursors {
 }
 
 // Reset returns the cursor set to an empty state, preserving and possibly
-// growing the backing array. It lets callers reuse one FieldCursors across
-// queries instead of allocating per query.
+// growing the backing array.
 func (fcs *FieldCursors) Reset(capacity int) {
 	if capacity > cap(fcs.items) {
 		fcs.items = make([]FieldCursor, 0, capacity)
@@ -195,9 +211,7 @@ func (fcs *FieldCursors) Append(fc FieldCursor) {
 	fcs.items = append(fcs.items, fc)
 }
 
-// AppendCursor appends a cursor built from iters. When the backing array
-// already holds a retired cursor slot (after Reset), that slot's heap is
-// reused instead of allocating a fresh one.
+// AppendCursor appends a cursor built from iters, reusing retired cursor slots.
 func (fcs *FieldCursors) AppendCursor(iters ...PostingIterator) {
 	if len(fcs.items) < cap(fcs.items) {
 		idx := len(fcs.items)
@@ -208,8 +222,8 @@ func (fcs *FieldCursors) AppendCursor(iters ...PostingIterator) {
 	fcs.items = append(fcs.items, NewFieldCursor(iters...))
 }
 
-// ClearRecycled clears every slot up to capacity — not just logical length —
-// so a pooled cursor set never pins iterators from a previous, larger query.
+// ClearRecycled clears every slot up to capacity so a pooled cursor set never
+// pins iterators or backing mmap views from a previous query.
 func (fcs *FieldCursors) ClearRecycled() {
 	full := fcs.items[:cap(fcs.items)]
 	for i := range full {
@@ -253,20 +267,29 @@ func (fcs *FieldCursors) AdvanceFirst(k int, nextID EntryID) {
 	if k <= 0 || len(fcs.items) == 0 {
 		return
 	}
-	for i := 0; i < k && i < len(fcs.items); i++ {
+	if k > len(fcs.items) {
+		k = len(fcs.items)
+	}
+	for i := 0; i < k; i++ {
 		fcs.items[i].SkipTo(nextID)
+	}
+	fcs.Sort()
+}
+
+// AdvanceAllBelow advances every cursor whose current EntryID is strictly less
+// than nextID, then performs a single Sort. This avoids the double-sort on
+// Exclude short-circuit and doc-level skips.
+func (fcs *FieldCursors) AdvanceAllBelow(nextID EntryID) {
+	for i := range fcs.items {
+		if fcs.items[i].Current() < nextID {
+			fcs.items[i].SkipTo(nextID)
+		}
 	}
 	fcs.Sort()
 }
 
 // ShortCircuitAfter conditionally advances all elements after the first k
 // whose current EntryID is less than nextID, then re-sorts.
-//
-// This optimizes the exclude path of matchConjunctions: when the first k cursors
-// match an exclude EntryID, all remaining cursors that still point to a
-// position before the current conjunction are skipped forward. Without this
-// optimization they would stall on stale positions and cause false matches
-// in later loop iterations.
 func (fcs *FieldCursors) ShortCircuitAfter(k int, nextID EntryID) {
 	n := len(fcs.items)
 	if k >= n {
@@ -281,8 +304,7 @@ func (fcs *FieldCursors) ShortCircuitAfter(k int, nextID EntryID) {
 }
 
 // RemoveExhausted removes exhausted cursors from the end of the list.
-// After Sort(), exhausted cursors (those with only EndEntryID entries)
-// naturally move to the right end. Call Sort() before RemoveExhausted().
+// Call Sort() before RemoveExhausted().
 func (fcs *FieldCursors) RemoveExhausted() {
 	for fcs.Len() > 0 {
 		last := fcs.Len() - 1

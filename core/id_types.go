@@ -7,21 +7,28 @@ import (
 const (
 	MaxDocID = 0x7FFFFFFFFFF
 
+	// biasedDocIDMask covers the 44-bit order-preserving biased DocID space:
+	// [-MaxDocID, +MaxDocID] maps bijectively to [0, 2*MaxDocID] = [0, 0xFFFFFFFFFFE].
+	biasedDocIDMask uint64 = (1 << 44) - 1
+
 	// EndEntryID marks an exhausted cursor and sorts after every valid entry.
 	EndEntryID EntryID = 0xFFFFFFFFFFFFFFFF
 )
 
 type (
-	// ConjID identifies a conjunction by DocID and index and encodes its K.
-	// [ reserved(4bit) | K(8bit) | index(8bit) | negSign(1bit) | docID(43bit) ]
+	// ConjID identifies a conjunction by (K, DocID, index) in Segment v6 layout:
+	// [ reserved(4bit) | K(8bit) | biasedDocID(44bit) | index(8bit) ]
+	//
+	// Placing biasedDocID above index groups all conjunctions of the same document
+	// contiguously within each K-group and orders them strictly by ascending signed DocID.
 	ConjID uint64
 
 	// EntryID is a sorting key for a conjunction and its Include/Exclude polarity.
 	// The same key can occur in different posting lists; it does not encode a term.
-	// [--ConjID(60bit)--|--empty(3bit)--|--incl/excl(1bit)--]
+	// [ K(8bit) | biasedDocID(44bit) | index(8bit) | reserved(3bit) | incl(1bit) ]
 	EntryID uint64
 
-	// Entries a type define for sort option
+	// Entries is a sortable slice of EntryIDs.
 	Entries []EntryID
 )
 
@@ -33,18 +40,24 @@ func ValidIdxOrSize(v int) bool {
 	return v >= 0 && v < 256
 }
 
+// BiasedDocID maps a valid signed DocID in [-MaxDocID, +MaxDocID] into an
+// order-preserving 44-bit unsigned integer in [0, 2*MaxDocID].
+func BiasedDocID(id DocID) uint64 {
+	return uint64(int64(id) + MaxDocID)
+}
+
+// UnbiasDocID reverses BiasedDocID.
+func UnbiasDocID(biased uint64) DocID {
+	return DocID(int64(biased&biasedDocIDMask) - MaxDocID)
+}
+
 // NewConjID encodes a document, conjunction index, and Include count (size = K).
-// [ reserved(4bit) | K(8bit) | index(8bit) | negSign(1bit) | docID(43bit) ]
+// [ reserved(4bit) | K(8bit) | biasedDocID(44bit) | index(8bit) ]
 func NewConjID(docID DocID, index, size int) ConjID {
 	if !ValidDocID(docID) || !ValidIdxOrSize(index) || !ValidIdxOrSize(size) {
 		panic(fmt.Errorf("id overflow, id:%d, idx:%d size:%d", docID, index, size))
 	}
-	negSign := uint64(0)
-	if docID < 0 {
-		negSign = 1
-		docID = -docID
-	}
-	return ConjID((uint64(size) << 52) | (uint64(index) << 44) | (negSign << 43) | (uint64(docID)))
+	return ConjID((uint64(size) << 52) | (BiasedDocID(docID) << 8) | uint64(index))
 }
 
 // IncludeCount decodes K from bits 52-59, without reading the original rule.
@@ -53,24 +66,19 @@ func (id ConjID) IncludeCount() int {
 }
 
 func (id ConjID) Index() int {
-	return int((id >> 44) & 0xFF)
+	return int(id & 0xFF)
 }
 
 func (id ConjID) DocID() DocID {
-	negSign := (id >> 43) & 0x1
-	docID := DocID(id & MaxDocID)
-	if negSign > 0 {
-		return -docID
-	}
-	return docID
+	return UnbiasDocID(uint64(id) >> 8)
 }
 
 func (id ConjID) String() string {
 	return fmt.Sprintf("<%d,%d,%d>", id.DocID(), id.Index(), id.IncludeCount())
 }
 
-// NewEntryID encode entry id
-// [--ConjID(60bit)--|--empty(3bit)--|--incl/excl(1bit)--]
+// NewEntryID encodes an EntryID from ConjID and Include/Exclude polarity.
+// [ K(8bit) | biasedDocID(44bit) | index(8bit) | reserved(3bit) | incl(1bit) ]
 func NewEntryID(id ConjID, incl bool) EntryID {
 	if !incl {
 		return EntryID(id << 4)
@@ -117,13 +125,21 @@ func (s Entries) DocString() []string {
 }
 
 // KStartEntryID returns the minimum EntryID for a given conjunction size K.
-// K occupies bits 56-63 of EntryID due to the ConjID layout and the <<4 shift:
-//
-//	EntryID = (ConjID << 4) | incl/excl
-//	ConjID  = [ reserved(4) | K(8) | index(8) | negSign(1) | docID(43) ]
-//	→ K shifted to bits 56-63 in EntryID.
-//
 // All EntryIDs with size K fall in [KStartEntryID(K), KStartEntryID(K+1)).
 func KStartEntryID(k int) EntryID {
 	return EntryID(uint64(k) << 56)
+}
+
+// DocStartEntryID returns the minimum EntryID for (k, docID) across all
+// conjunction indexes (index=0, Exclude).
+func DocStartEntryID(k int, docID DocID) EntryID {
+	return EntryID((uint64(k) << 56) | (BiasedDocID(docID) << 12))
+}
+
+// DocNextEntryID returns the smallest EntryID strictly after EVERY conjunction
+// (index 0..255, Exclude and Include) of docID within K-group k.
+// Because max biasedDocID is 0xFFFFFFFFFFE, biased+1 <= 0xFFFFFFFFFFF never
+// overflows into K and is always strictly less than EndEntryID.
+func DocNextEntryID(k int, docID DocID) EntryID {
+	return EntryID((uint64(k) << 56) | ((BiasedDocID(docID) + 1) << 12))
 }

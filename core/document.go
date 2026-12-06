@@ -139,10 +139,66 @@ func (conj *Conjunction) LessThan(field FieldName, value int64) *Conjunction {
 	return conj
 }
 
+func (conj *Conjunction) GreaterOrEqual(field FieldName, value int64) *Conjunction {
+	conj.AddPredicates(&Predicate{
+		Field:      field,
+		Constraint: NewGTEConstraint(value),
+	})
+	return conj
+}
+
+func (conj *Conjunction) LessOrEqual(field FieldName, value int64) *Conjunction {
+	conj.AddPredicates(&Predicate{
+		Field:      field,
+		Constraint: NewLTEConstraint(value),
+	})
+	return conj
+}
+
 func (conj *Conjunction) Between(field FieldName, l, h int64) *Conjunction {
 	conj.AddPredicates(&Predicate{
 		Field:      field,
 		Constraint: NewConstraint(ValueOpBetween, []int64{l, h}, true),
+	})
+	return conj
+}
+
+func (conj *Conjunction) NotBetween(field FieldName, l, h int64) *Conjunction {
+	conj.AddPredicates(&Predicate{
+		Field:      field,
+		Constraint: NewConstraint(ValueOpBetween, []int64{l, h}, false),
+	})
+	return conj
+}
+
+func (conj *Conjunction) ExcludeGT(field FieldName, value int64) *Conjunction {
+	conj.AddPredicates(&Predicate{
+		Field:      field,
+		Constraint: NewConstraint(ValueOpGT, value, false),
+	})
+	return conj
+}
+
+func (conj *Conjunction) ExcludeLT(field FieldName, value int64) *Conjunction {
+	conj.AddPredicates(&Predicate{
+		Field:      field,
+		Constraint: NewConstraint(ValueOpLT, value, false),
+	})
+	return conj
+}
+
+func (conj *Conjunction) ExcludeGTE(field FieldName, value int64) *Conjunction {
+	conj.AddPredicates(&Predicate{
+		Field:      field,
+		Constraint: NewConstraint(ValueOpGTE, value, false),
+	})
+	return conj
+}
+
+func (conj *Conjunction) ExcludeLTE(field FieldName, value int64) *Conjunction {
+	conj.AddPredicates(&Predicate{
+		Field:      field,
+		Constraint: NewConstraint(ValueOpLTE, value, false),
 	})
 	return conj
 }

@@ -40,7 +40,7 @@ func TestSegmentBuilderSpillMatchesInMemory(t *testing.T) {
 		}
 		if spill {
 			sink = mustSegmentBuilder(t, buf, SegmentBuilderOptions{
-				MaxDistinctKeysInMemory: 2,
+				MaxBufferBytes: 128,
 				TmpDir:                  t.TempDir(),
 			})
 		} else {
@@ -98,7 +98,7 @@ func TestSegmentBuilderSpillMatchesInMemory(t *testing.T) {
 
 func TestSegmentBuilderACMatcherAcrossRuns(t *testing.T) {
 	buf := new(bytes.Buffer)
-	b := mustSegmentBuilder(t, buf, SegmentBuilderOptions{MaxDistinctKeysInMemory: 1, TmpDir: t.TempDir()})
+	b := mustSegmentBuilder(t, buf, SegmentBuilderOptions{MaxBufferBytes: 64, TmpDir: t.TempDir()})
 	b.SetDocCount(4)
 	b.AddField("keyword", core.FieldOption{IndexType: core.IndexNameACMatcher, Encoder: core.IndexNameACMatcher})
 	postings := []struct {
@@ -149,7 +149,7 @@ func TestSegmentBuilderACMatcherAcrossRuns(t *testing.T) {
 func TestSegmentBuilderV5EmbedsWildcards(t *testing.T) {
 	buf := new(bytes.Buffer)
 	b := mustSegmentBuilder(t, buf, SegmentBuilderOptions{
-		MaxDistinctKeysInMemory: 1,
+		MaxBufferBytes: 64,
 		TmpDir:                  t.TempDir(),
 		Wildcards:               core.Entries{30, 10},
 	})
@@ -171,7 +171,7 @@ func TestSegmentBuilderV5EmbedsWildcards(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if reader.Version() != SegmentVersionV5 || reader.SchemaHash() != expectedHash {
+	if reader.Version() != SegmentVersionV6 || reader.SchemaHash() != expectedHash {
 		t.Fatalf("v5 metadata mismatch: version=%d schema=%s", reader.Version(), reader.SchemaHash())
 	}
 	wildcards := reader.Wildcards()
@@ -193,7 +193,7 @@ func TestSegmentBuilderSpillMatchesInMemoryWildcards(t *testing.T) {
 			Write() error
 		}
 		if spill {
-			sink = mustSegmentBuilder(t, buf, SegmentBuilderOptions{MaxDistinctKeysInMemory: 1, TmpDir: t.TempDir()})
+			sink = mustSegmentBuilder(t, buf, SegmentBuilderOptions{MaxBufferBytes: 64, TmpDir: t.TempDir()})
 		} else {
 			sink = NewInMemorySegmentBuilder(buf)
 		}
@@ -238,7 +238,7 @@ func TestSegmentBuilderWildcardStreamingMatchesBuffered(t *testing.T) {
 	build := func(useBlockFile bool) []byte {
 		buf := new(bytes.Buffer)
 		tmp := t.TempDir()
-		b := mustSegmentBuilder(t, buf, SegmentBuilderOptions{MaxDistinctKeysInMemory: 1, TmpDir: tmp})
+		b := mustSegmentBuilder(t, buf, SegmentBuilderOptions{MaxBufferBytes: 64, TmpDir: tmp})
 		b.SetDocCount(2)
 		if err := b.AddField("a", core.FieldOption{Encoder: "number"}); err != nil {
 			t.Fatal(err)
@@ -292,7 +292,7 @@ func TestSegmentBuilderSpillsAndCleansRuns(t *testing.T) {
 	runsDir := filepath.Join(t.TempDir(), "runs")
 	buf := new(bytes.Buffer)
 	b := mustSegmentBuilder(t, buf, SegmentBuilderOptions{
-		MaxDistinctKeysInMemory: 1,
+		MaxBufferBytes: 64,
 		TmpDir:                  runsDir,
 	})
 	b.SetDocCount(2)
@@ -329,10 +329,10 @@ func TestSegmentBuilderSpillsAndCleansRuns(t *testing.T) {
 // enabling spill without a temp dir is a configuration error, not a silent
 // fallback to unbounded in-memory accumulation.
 func TestNewSegmentBuilderRejectsSpillWithoutTmpDir(t *testing.T) {
-	if _, err := NewSegmentBuilder(new(bytes.Buffer), SegmentBuilderOptions{MaxDistinctKeysInMemory: 1}); err == nil {
+	if _, err := NewSegmentBuilder(new(bytes.Buffer), SegmentBuilderOptions{MaxBufferBytes: 1}); err == nil {
 		t.Fatal("expected error for spill enabled without TmpDir")
 	}
-	if _, err := NewSegmentBuilder(new(bytes.Buffer), SegmentBuilderOptions{MaxDistinctKeysInMemory: 0}); err != nil {
+	if _, err := NewSegmentBuilder(new(bytes.Buffer), SegmentBuilderOptions{MaxBufferBytes: 0}); err != nil {
 		t.Fatalf("zero-value options must not fail: %v", err)
 	}
 }

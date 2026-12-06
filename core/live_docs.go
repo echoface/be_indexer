@@ -19,6 +19,17 @@ func NewDocVisibilityMask() *DocVisibilityMask {
 	}
 }
 
+// NewDocVisibilityMaskFromBitmap creates an independent visibility mask by
+// cloning the underlying roaring bitmap in bulk instead of element-by-element.
+func NewDocVisibilityMaskFromBitmap(hidden *BitmapDocSet) *DocVisibilityMask {
+	if hidden == nil || hidden.bits == nil {
+		return NewDocVisibilityMask()
+	}
+	return &DocVisibilityMask{
+		deleted: hidden.bits.Clone(),
+	}
+}
+
 // IsVisible reports whether docID is absent from this mask's hidden-ID set.
 func (ld *DocVisibilityMask) IsVisible(docID DocID) bool {
 	return !ld.deleted.Contains(uint64(docID))

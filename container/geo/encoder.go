@@ -127,20 +127,23 @@ func (e Encoder) EncodeConstraint(expr *core.Constraint) ([]parser.EncodedRecord
 // EncodeAssignment geohash-encodes the point at max precision and emits one term lookup
 // per prefix length in [minPrecision, maxQueryPrecision].
 func (e Encoder) EncodeAssignment(value interface{}) ([]parser.EncodedQuery, error) {
+	return e.AppendAssignment(value, nil)
+}
+
+func (e Encoder) AppendAssignment(value interface{}, dst []parser.EncodedQuery) ([]parser.EncodedQuery, error) {
 	q, ok := value.(GeoQuery)
 	if !ok {
-		return nil, fmt.Errorf("proximitygeo: expected geo.GeoQuery, got %T", value)
+		return dst, fmt.Errorf("proximitygeo: expected geo.GeoQuery, got %T", value)
 	}
 	if err := validateLatLng(q.Lat, q.Lng); err != nil {
-		return nil, err
+		return dst, err
 	}
 
 	gh := geohash.EncodeWithPrecision(q.Lat, q.Lng, maxQueryPrecision)
-	out := make([]parser.EncodedQuery, 0, maxQueryPrecision-minPrecision+1)
 	for p := minPrecision; p <= len(gh); p++ {
-		out = append(out, parser.EncodedQuery{Value: gh[:p]})
+		dst = append(dst, core.StringQueryKey(gh[:p]))
 	}
-	return out, nil
+	return dst, nil
 }
 
 func validateLatLng(lat, lng float64) error {

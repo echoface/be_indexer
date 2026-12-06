@@ -71,7 +71,7 @@ func EvaluateConjunction(conj *core.Conjunction, assigns core.Assignments) (bool
 	return true, nil
 }
 
-// rangeHit reports whether the query value for a range predicate lies inside any
+// rangeHit reports whether any query point for a range predicate lies inside any
 // interval the predicate expands to. Mirrors exclude-on-present-value: a missing
 // query field never intersects.
 func rangeHit(expr *core.Constraint, queryValue interface{}, queryPresent bool) (bool, error) {
@@ -82,14 +82,16 @@ func rangeHit(expr *core.Constraint, queryValue interface{}, queryPresent bool) 
 	if err != nil {
 		return false, err
 	}
-	point, err := parser.ParseRangePoint(queryValue)
-	if err != nil {
-		// A non-integer or multi-valued query for a range field cannot stab.
+	points, err := parser.ParseRangePoints(queryValue)
+	if err != nil || len(points) == 0 {
+		// A non-integer query for a range field cannot stab.
 		return false, nil
 	}
-	for _, iv := range intervals {
-		if iv.Lo <= point && point <= iv.Hi {
-			return true, nil
+	for _, point := range points {
+		for _, iv := range intervals {
+			if iv.Lo <= point && point <= iv.Hi {
+				return true, nil
+			}
 		}
 	}
 	return false, nil

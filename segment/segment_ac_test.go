@@ -36,10 +36,4 @@ func TestSegmentACMatcher(t *testing.T) {
 	if len(iterators) != 3 {
 		t.Errorf("Expected 3 iterators, got %d", len(iterators))
 	}
-
-	var matches []string
-	for _, iter := range iterators {
-		matches = append(matches, string(iter.Term().Value.(string)))
-	}
-	t.Logf("Matched terms: %v", matches)
 }

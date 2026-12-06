@@ -1,6 +1,7 @@
 package segment
 
 import (
+	"bufio"
 	"bytes"
 	"container/heap"
 	"encoding/binary"
@@ -14,6 +15,8 @@ import (
 	"github.com/echoface/be_indexer/core"
 )
 
+const spillIOBufferSize = 64 * 1024
+
 // PostingGroup is a sorted-output unit produced by SortedPostingMerger: one
 // opaque key plus every EntryID accumulated under it.
 type PostingGroup struct {
@@ -22,29 +25,46 @@ type PostingGroup struct {
 }
 
 // SortedPostingMerger groups EntryIDs by an opaque byte key, then emits the
-// groups in ascending key order via a k-way merge. When the distinct-key count
-// exceeds maxRecs it spills sorted runs to tmpDir, bounding peak memory. The
-// key's semantics (term, encoded interval, ...) belong to the caller.
+// groups in ascending key order via a k-way merge. When accumulated payload
+// bytes (keys + EntryIDs + per-group overhead) exceed maxBytes, it spills
+// sorted runs to tmpDir using buffered I/O, bounding peak memory even for
+// hot low-cardinality keys.
 type SortedPostingMerger struct {
-	pending  map[string]int
-	groups   []PostingGroup
-	maxRecs  int
-	tmpDir   string
-	runFiles []string
+	pending       map[string]int
+	groups        []PostingGroup
+	maxBytes      int64
+	bufferedBytes int64
+	tmpDir        string
+	runFiles      []string
+	encoding      PostingEncoding
 }
 
-// NewSortedPostingMerger creates a merger that spills to tmpDir after maxRecs
-// distinct keys; maxRecs <= 0 means effectively unbounded (memory-only).
-func NewSortedPostingMerger(maxRecs int, tmpDir string) *SortedPostingMerger {
-	c := &SortedPostingMerger{
-		pending: make(map[string]int),
-		maxRecs: maxRecs,
-		tmpDir:  tmpDir,
+const perGroupOverheadBytes = 64
+
+// NewSortedPostingMerger creates a merger that spills to tmpDir when in-memory
+// buffered payload reaches maxBytes; maxBytes <= 0 disables spilling (memory-only).
+func NewSortedPostingMerger(maxBytes int64, tmpDir string) *SortedPostingMerger {
+	return &SortedPostingMerger{
+		pending:  make(map[string]int),
+		maxBytes: maxBytes,
+		tmpDir:   tmpDir,
 	}
-	if c.maxRecs <= 0 {
-		c.maxRecs = 1 << 30
+}
+
+// NewSortedPostingMergerFromEnv creates a merger configured from BuilderEnv,
+// honoring MaxBufferBytes, TmpDir, and PostingEncoding.
+func NewSortedPostingMergerFromEnv(env BuilderEnv) *SortedPostingMerger {
+	return &SortedPostingMerger{
+		pending:  make(map[string]int),
+		maxBytes: env.MaxBufferBytes,
+		tmpDir:   env.TmpDir,
+		encoding: env.PostingEncoding,
 	}
-	return c
+}
+
+// SetPostingEncoding configures the posting list encoding used by WritePostings.
+func (c *SortedPostingMerger) SetPostingEncoding(enc PostingEncoding) {
+	c.encoding = enc
 }
 
 func (c *SortedPostingMerger) Add(key []byte, entries []core.EntryID) error {
@@ -52,14 +72,16 @@ func (c *SortedPostingMerger) Add(key []byte, entries []core.EntryID) error {
 	idx, ok := c.pending[ks]
 	if ok {
 		c.groups[idx].Entries = append(c.groups[idx].Entries, entries...)
+		c.bufferedBytes += int64(len(entries)) * 8
 	} else {
 		rec := PostingGroup{Key: make([]byte, len(key)), Entries: make([]core.EntryID, len(entries))}
 		copy(rec.Key, key)
 		copy(rec.Entries, entries)
 		c.pending[ks] = len(c.groups)
 		c.groups = append(c.groups, rec)
+		c.bufferedBytes += int64(len(key)) + int64(len(entries))*8 + perGroupOverheadBytes
 	}
-	if len(c.groups) >= c.maxRecs {
+	if c.maxBytes > 0 && c.bufferedBytes >= c.maxBytes {
 		return c.flushRun()
 	}
 	return nil
@@ -83,46 +105,45 @@ func (c *SortedPostingMerger) flushRun() error {
 		return err
 	}
 	name := f.Name()
+	bw := bufio.NewWriterSize(f, spillIOBufferSize)
+	var scratch []byte
 	for _, rec := range c.groups {
-		if err := writeKeyedRunRecord(f, rec); err != nil {
-			f.Close()
-			os.Remove(name)
+		scratch, err = writeKeyedRunRecord(bw, rec, scratch)
+		if err != nil {
+			_ = f.Close()
+			_ = os.Remove(name)
 			return err
 		}
 	}
+	if err := bw.Flush(); err != nil {
+		_ = f.Close()
+		_ = os.Remove(name)
+		return err
+	}
 	if err := f.Sync(); err != nil {
-		f.Close()
-		os.Remove(name)
+		_ = f.Close()
+		_ = os.Remove(name)
 		return err
 	}
 	if err := f.Close(); err != nil {
-		os.Remove(name)
+		_ = os.Remove(name)
 		return err
 	}
 	c.runFiles = append(c.runFiles, name)
 	c.pending = make(map[string]int)
 	c.groups = c.groups[:0]
+	c.bufferedBytes = 0
 	return nil
 }
 
 const maxKeyedOpenRuns = 64
 
-// MergeIter is a pull-based cursor over the merger's sorted, key-merged
-// output. It yields each distinct key exactly once, with all its EntryIDs
-// concatenated, in ascending key order — the same sequence Merge() produces,
-// but one record at a time so callers never hold the whole result in memory.
-//
-// Ownership: each Record() return is valid until the next Next() call. Both the
-// Key and Entries slices are freshly produced per record, so callers may retain
-// them. Close() MUST be called to release spill file handles and remove temp
-// runs; it is safe to call multiple times.
+// MergeIter is a pull-based cursor over the merger's sorted, key-merged output.
 type MergeIter struct {
-	// memMode iterates pre-sorted, already-deduped records in place (no spill).
 	memMode bool
 	groups  []PostingGroup
 	pos     int
 
-	// spill mode: k-way merge across open run readers.
 	readers  []*keyedRunReader
 	h        *keyedRecordHeap
 	runFiles []string
@@ -131,10 +152,7 @@ type MergeIter struct {
 	err error
 }
 
-// MergeIter finalizes accumulation (flushing any pending run and collapsing the
-// fan-in below maxKeyedOpenRuns) and returns a streaming cursor over the merged
-// records. Ownership of the merger's spill files transfers to the iterator,
-// which removes them on Close.
+// MergeIter finalizes accumulation and returns a streaming cursor over merged records.
 func (c *SortedPostingMerger) MergeIter() (*MergeIter, error) {
 	if err := c.flushRun(); err != nil {
 		return nil, err
@@ -152,24 +170,22 @@ func (c *SortedPostingMerger) MergeIter() (*MergeIter, error) {
 			}
 			next = append(next, merged)
 			for _, file := range c.runFiles[start:end] {
-				os.Remove(file)
+				_ = os.Remove(file)
 			}
 		}
 		c.runFiles = next
 	}
 
 	if len(c.runFiles) == 0 {
-		// In-memory mode: c.groups is already sorted (flushRun) and unique (Add
-		// dedups via the pending map), so we walk it directly with zero extra copy.
 		return &MergeIter{memMode: true, groups: c.groups}, nil
 	}
 
 	it := &MergeIter{runFiles: c.runFiles}
-	c.runFiles = nil // ownership transfers to the iterator; freed on Close.
+	c.runFiles = nil
 	for _, file := range it.runFiles {
 		r, err := openKeyedRunReader(file)
 		if err != nil {
-			it.Close()
+			_ = it.Close()
 			return nil, err
 		}
 		it.readers = append(it.readers, r)
@@ -189,7 +205,6 @@ func (c *SortedPostingMerger) MergeIter() (*MergeIter, error) {
 	return it, nil
 }
 
-// Next advances to the next merged record, returning false at end of stream.
 func (it *MergeIter) Next() bool {
 	if it.err != nil {
 		return false
@@ -206,9 +221,6 @@ func (it *MergeIter) Next() bool {
 	if h.Len() == 0 {
 		return false
 	}
-	// Pop the smallest key, then fold in every heap entry sharing that key. Each
-	// keyedRunReader.Next allocates a fresh rec, so the popped record's slices
-	// stay valid while we append onto them.
 	first := heap.Pop(h).(keyedHeapItem)
 	merged := first.rec
 	nextReader := it.readers[first.reader]
@@ -239,13 +251,9 @@ func (it *MergeIter) Next() bool {
 	return true
 }
 
-// Record returns the current merged record. Valid only until the next Next.
 func (it *MergeIter) Record() PostingGroup { return it.cur }
+func (it *MergeIter) Err() error           { return it.err }
 
-// Err returns any error encountered during iteration.
-func (it *MergeIter) Err() error { return it.err }
-
-// Close releases run readers and removes spill files. Safe to call repeatedly.
 func (it *MergeIter) Close() error {
 	var firstErr error
 	for _, r := range it.readers {
@@ -255,14 +263,12 @@ func (it *MergeIter) Close() error {
 	}
 	it.readers = nil
 	for _, file := range it.runFiles {
-		os.Remove(file)
+		_ = os.Remove(file)
 	}
 	it.runFiles = nil
 	return firstErr
 }
 
-// Merge drains MergeIter into a single slice. In memory mode it returns
-// c.groups without an extra copy; use MergeIter for bounded streaming output.
 func (c *SortedPostingMerger) Merge() ([]PostingGroup, error) {
 	it, err := c.MergeIter()
 	if err != nil {
@@ -283,7 +289,7 @@ func (c *SortedPostingMerger) mergeRunBatch(files []string) (string, error) {
 	readers := make([]*keyedRunReader, 0, len(files))
 	defer func() {
 		for _, r := range readers {
-			r.Close()
+			_ = r.Close()
 		}
 	}()
 	for _, file := range files {
@@ -298,18 +304,24 @@ func (c *SortedPostingMerger) mergeRunBatch(files []string) (string, error) {
 		return "", err
 	}
 	outName := out.Name()
-	if err := c.writeMergedRun(out, readers); err != nil {
-		out.Close()
-		os.Remove(outName)
+	bw := bufio.NewWriterSize(out, spillIOBufferSize)
+	if err := c.writeMergedRun(bw, readers); err != nil {
+		_ = out.Close()
+		_ = os.Remove(outName)
+		return "", err
+	}
+	if err := bw.Flush(); err != nil {
+		_ = out.Close()
+		_ = os.Remove(outName)
 		return "", err
 	}
 	if err := out.Sync(); err != nil {
-		out.Close()
-		os.Remove(outName)
+		_ = out.Close()
+		_ = os.Remove(outName)
 		return "", err
 	}
 	if err := out.Close(); err != nil {
-		os.Remove(outName)
+		_ = os.Remove(outName)
 		return "", err
 	}
 	return outName, nil
@@ -326,9 +338,12 @@ func (c *SortedPostingMerger) writeMergedRun(w io.Writer, readers []*keyedRunRea
 			return err
 		}
 	}
+	var scratch []byte
 	for h.Len() > 0 {
 		item := heap.Pop(h).(keyedHeapItem)
-		if err := writeKeyedRunRecord(w, item.rec); err != nil {
+		var err error
+		scratch, err = writeKeyedRunRecord(w, item.rec, scratch)
+		if err != nil {
 			return err
 		}
 		nextReader := readers[item.reader]
@@ -342,41 +357,48 @@ func (c *SortedPostingMerger) writeMergedRun(w io.Writer, readers []*keyedRunRea
 	return nil
 }
 
-// writeKeyedRunRecord writes one keyed record to a spill file.
+// writeKeyedRunRecord writes one keyed record reusing scratch to avoid per-record allocation.
 // Format: [keyLen uint32] [entryCount uint32] [entryID uint64 × entryCount] [key bytes]
-func writeKeyedRunRecord(w io.Writer, rec PostingGroup) error {
+func writeKeyedRunRecord(w io.Writer, rec PostingGroup, scratch []byte) ([]byte, error) {
 	keyLen, err := checkedU32(len(rec.Key), "spill key length")
 	if err != nil {
-		return err
+		return scratch, err
 	}
 	entryCount, err := checkedU32(len(rec.Entries), "spill entry count")
 	if err != nil {
-		return err
+		return scratch, err
 	}
 	var header [8]byte
 	binary.LittleEndian.PutUint32(header[0:4], keyLen)
 	binary.LittleEndian.PutUint32(header[4:8], entryCount)
 	if _, err := w.Write(header[:]); err != nil {
-		return err
+		return scratch, err
 	}
-	buf := make([]byte, entryCount*8)
+	need := int(entryCount) * 8
+	if cap(scratch) < need {
+		scratch = make([]byte, need)
+	}
+	buf := scratch[:need]
 	for i, e := range rec.Entries {
 		binary.LittleEndian.PutUint64(buf[i*8:], uint64(e))
 	}
 	if _, err := w.Write(buf); err != nil {
-		return err
+		return scratch, err
 	}
 	_, werr := w.Write(rec.Key)
-	return werr
+	return scratch, werr
 }
 
 type keyedRunReader struct {
-	f       *os.File
-	hasNext bool
-	rec     PostingGroup
-	err     error
-	path    string
-	offset  int64
+	f        *os.File
+	br       *bufio.Reader
+	fileSize int64
+	hasNext  bool
+	rec      PostingGroup
+	err      error
+	path     string
+	offset   int64
+	scratch  []byte
 }
 
 func openKeyedRunReader(path string) (*keyedRunReader, error) {
@@ -384,8 +406,17 @@ func openKeyedRunReader(path string) (*keyedRunReader, error) {
 	if err != nil {
 		return nil, err
 	}
-	r := &keyedRunReader{f: f}
-	r.path = path
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	r := &keyedRunReader{
+		f:        f,
+		br:       bufio.NewReaderSize(f, spillIOBufferSize),
+		fileSize: info.Size(),
+		path:     path,
+	}
 	r.advance()
 	if r.err != nil {
 		_ = f.Close()
@@ -394,16 +425,13 @@ func openKeyedRunReader(path string) (*keyedRunReader, error) {
 	return r, nil
 }
 
-// advance reads the next record. A clean end-of-file yields hasNext=false with
-// a nil error; a partial record (ErrUnexpectedEOF) or an IO failure sets err.
-// err is sticky: once set, advance is a no-op.
 func (r *keyedRunReader) advance() {
 	if r.err != nil {
 		r.hasNext = false
 		return
 	}
 	var header [8]byte
-	n, err := io.ReadFull(r.f, header[:])
+	n, err := io.ReadFull(r.br, header[:])
 	r.offset += int64(n)
 	if err != nil {
 		if errors.Is(err, io.EOF) {
@@ -411,7 +439,7 @@ func (r *keyedRunReader) advance() {
 				r.setErr(errors.New("empty spill run"))
 			}
 			r.hasNext = false
-			return // clean EOF: no partial record pending
+			return
 		}
 		r.setErr(err)
 		return
@@ -419,13 +447,9 @@ func (r *keyedRunReader) advance() {
 	keyLen := binary.LittleEndian.Uint32(header[0:4])
 	entryCount := binary.LittleEndian.Uint32(header[4:8])
 
-	// Validate the header against the remaining file size before allocating.
-	// A corrupt count must surface as a build error, not an OOM panic.
+	// Validate header against the cached immutable file size before allocating.
 	need := int64(uint64(entryCount))*8 + int64(keyLen)
-	if info, statErr := r.f.Stat(); statErr != nil {
-		r.setErr(statErr)
-		return
-	} else if remain := info.Size() - r.offset; need > remain {
+	if remain := r.fileSize - r.offset; need > remain {
 		r.setErr(fmt.Errorf(
 			"corrupt run record header at offset %d: needs %d bytes, only %d remain in %s",
 			r.offset-8, need, remain, r.path,
@@ -433,8 +457,12 @@ func (r *keyedRunReader) advance() {
 		return
 	}
 
-	entryBytes := make([]byte, int64(entryCount)*8)
-	n, err = io.ReadFull(r.f, entryBytes)
+	entryBytesLen := int(entryCount) * 8
+	if cap(r.scratch) < entryBytesLen {
+		r.scratch = make([]byte, entryBytesLen)
+	}
+	entryBytes := r.scratch[:entryBytesLen]
+	n, err = io.ReadFull(r.br, entryBytes)
 	r.offset += int64(n)
 	if err != nil {
 		r.setErr(err)
@@ -446,7 +474,7 @@ func (r *keyedRunReader) advance() {
 	}
 
 	key := make([]byte, keyLen)
-	n, err = io.ReadFull(r.f, key)
+	n, err = io.ReadFull(r.br, key)
 	r.offset += int64(n)
 	if err != nil {
 		r.setErr(err)
@@ -468,8 +496,7 @@ func (r *keyedRunReader) Next() bool {
 	return r.hasNext
 }
 
-func (r *keyedRunReader) Err() error { return r.err }
-
+func (r *keyedRunReader) Err() error   { return r.err }
 func (r *keyedRunReader) Close() error { return r.f.Close() }
 
 type keyedHeapItem struct {

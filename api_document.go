@@ -23,6 +23,8 @@ const (
 	ValueOpGT            = core.ValueOpGT
 	ValueOpLT            = core.ValueOpLT
 	ValueOpBetween       = core.ValueOpBetween
+	ValueOpGTE           = core.ValueOpGTE
+	ValueOpLTE           = core.ValueOpLTE
 	IndexNameDefault     = core.IndexNameDefault
 	IndexNameACMatcher   = core.IndexNameACMatcher
 	IndexNameExtendRange = core.IndexNameExtendRange

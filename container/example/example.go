@@ -84,7 +84,7 @@ func (Encoder) EncodeAssignment(value interface{}) ([]parser.EncodedQuery, error
 	}
 	out := make([]parser.EncodedQuery, 0, len(texts))
 	for _, s := range texts {
-		out = append(out, parser.EncodedQuery{Value: s})
+		out = append(out, core.StringQueryKey(s))
 	}
 	return out, nil
 }
@@ -104,7 +104,7 @@ type termRef struct {
 
 func NewPrefixBuilder(env segment.BuilderEnv) *PrefixBuilder {
 	return &PrefixBuilder{
-		merger: segment.NewSortedPostingMerger(env.MaxDistinctKeysInMemory, env.TmpDir),
+		merger: segment.NewSortedPostingMergerFromEnv(env),
 	}
 }
 
@@ -197,23 +197,20 @@ func NewPrefixReader(b []byte) (segment.IndexReader, error) {
 // MatchQuery returns posting cursors for every stored prefix that prefixes the
 // query string. Linear scan keeps the template simple; production containers
 // should exploit their layout (binary search, trie, interval tree...).
-func (r *PrefixIndex) MatchQuery(ctx segment.BlockContext, field core.FieldName, query interface{}) ([]core.PostingIterator, error) {
-	q, ok := query.(string)
-	if !ok {
-		return nil, fmt.Errorf("example: query must be string, got %T", query)
+func (r *PrefixIndex) MatchQuery(ctx *segment.BlockContext, _ core.FieldName, query core.QueryKey) error {
+	if query.Kind != core.QueryKeyString {
+		return fmt.Errorf("example: query must be string, got %T", query.Value())
 	}
-	var iters []core.PostingIterator
+	q := query.Str
 	for _, e := range r.entries {
 		if !strings.HasPrefix(q, e.term) {
 			continue
 		}
-		pl, err := segment.NewPostingListAt(ctx.PostingBlock, e.ref)
-		if err != nil {
-			return nil, fmt.Errorf("example: term %q posting: %w", e.term, err)
+		if err := ctx.EmitPostingRef(e.ref); err != nil {
+			return fmt.Errorf("example: term %q posting: %w", e.term, err)
 		}
-		iters = append(iters, pl.NewPostingCursor(core.NewTerm(field, e.term)))
 	}
-	return iters, nil
+	return nil
 }
 
 func init() {

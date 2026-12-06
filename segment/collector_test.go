@@ -139,9 +139,9 @@ func TestMergeIter_ManyRunsFanIn(t *testing.T) {
 // same result as draining MergeIter directly, in both modes.
 func TestMerge_WrapperMatchesIter(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		maxRecs int
-		tmp     bool
+		name     string
+		maxBytes int64
+		tmp      bool
 	}{
 		{"memory", 1 << 20, false},
 		{"spill", 1, true},
@@ -151,7 +151,7 @@ func TestMerge_WrapperMatchesIter(t *testing.T) {
 			if tc.tmp {
 				tmpDir = t.TempDir()
 			}
-			cIter := NewSortedPostingMerger(tc.maxRecs, tmpDir)
+			cIter := NewSortedPostingMerger(tc.maxBytes, tmpDir)
 			if err := feed(cIter); err != nil {
 				t.Fatal(err)
 			}
@@ -161,7 +161,7 @@ func TestMerge_WrapperMatchesIter(t *testing.T) {
 			}
 			viaIter := drainIter(t, it)
 
-			cMerge := NewSortedPostingMerger(tc.maxRecs, tmpDir)
+			cMerge := NewSortedPostingMerger(tc.maxBytes, tmpDir)
 			if err := feed(cMerge); err != nil {
 				t.Fatal(err)
 			}

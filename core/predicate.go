@@ -45,6 +45,9 @@ const (
 	ValueOpLT ValueOp = 2
 	// ValueOpBetween describes a closed integer interval [lo, hi].
 	ValueOpBetween ValueOp = 3
+	// ValueOpGTE and ValueOpLTE are inclusive integer comparisons (>=, <=).
+	ValueOpGTE ValueOp = 4
+	ValueOpLTE ValueOp = 5
 )
 
 func (ass Assignments) Size() (size int) {
@@ -98,6 +101,14 @@ func NewLTConstraint(value int64) Constraint {
 	return NewConstraint(ValueOpLT, value, true)
 }
 
+func NewGTEConstraint(value int64) Constraint {
+	return NewConstraint(ValueOpGTE, value, true)
+}
+
+func NewLTEConstraint(value int64) Constraint {
+	return NewConstraint(ValueOpLTE, value, true)
+}
+
 func NewConstraint(op ValueOp, value Values, incl bool) Constraint {
 	return Constraint{
 		Operator: op,
@@ -125,6 +136,10 @@ func (v *Constraint) OperatorName() string {
 		return "<"
 	case ValueOpBetween:
 		return "between"
+	case ValueOpGTE:
+		return ">="
+	case ValueOpLTE:
+		return "<="
 	default:
 		break
 	}

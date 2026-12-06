@@ -191,7 +191,7 @@ func TestFullIndexBuilderStreamingMultiSegmentEndToEnd(t *testing.T) {
 		Generation:        1,
 		SnapshotWatermark: 100,
 		Fields:            fields,
-		Options:           builder.BuildDirectoryOptions{MaxDocsPerSegment: 2, MaxDistinctKeysInMemory: 1},
+		Options:           builder.BuildDirectoryOptions{MaxDocsPerSegment: 2, MaxSpillBufferBytes: 64},
 	}, []*core.Document{
 		core.NewDocument(1).AddConjunction(core.NewConjunction().In("a", 1)),
 		core.NewDocument(2).AddConjunction(core.NewConjunction().In("a", 1)),

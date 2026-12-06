@@ -16,13 +16,11 @@ type CompetitiveScoreSource interface {
 }
 
 const scoreBlockSize = 64
-const scoreDocKeyMask uint64 = (1 << 44) - 1
 
 // BlockMaxScoreTable is an index-independent score sidecar. Scores are ordered
-// by EntryID's sign-magnitude DocID key, with a tree of best (score, signed ID)
-// bounds over 64-document blocks. It works with any PostingIterator/container
-// and never changes the segment format. Construction copies all input slices;
-// publication via AtomicScoreSource is safe while previous queries finish.
+// by Segment v6 EntryID's order-preserving biased DocID key, with a tree of best
+// (score, signed ID) bounds over 64-document blocks. It works with any
+// PostingIterator/container and never changes the segment format.
 // Storage is ~16 bytes/scored document plus <1 byte/document for tree bounds.
 type BlockMaxScoreTable struct {
 	keys      []uint64
@@ -53,19 +51,13 @@ func NewBlockMaxScoreTable(ids []DocID, scores []float64) (*BlockMaxScoreTable, 
 		}
 	}
 	t := &BlockMaxScoreTable{keys: make([]uint64, 0, present), scores: make([]float64, 0, present)}
-	split := sort.Search(len(ids), func(i int) bool { return ids[i] >= 0 })
-	appendScore := func(i int) {
+	// Segment v6 EntryID uses BiasedDocID = uint64(id + MaxDocID), which is
+	// strictly monotonic with ascending signed DocID — no split/reverse needed.
+	for i, id := range ids {
 		if !math.IsNaN(scores[i]) {
-			t.keys = append(t.keys, scoreDocKey(ids[i]))
+			t.keys = append(t.keys, BiasedDocID(id))
 			t.scores = append(t.scores, scores[i])
 		}
-	}
-	// Actual EntryID order: nonnegative ascending, then negative by magnitude.
-	for i := split; i < len(ids); i++ {
-		appendScore(i)
-	}
-	for i := split - 1; i >= 0; i-- {
-		appendScore(i)
 	}
 	if len(t.keys) > 0 {
 		t.denseKeys = t.keys[len(t.keys)-1]-t.keys[0] == uint64(len(t.keys)-1)
@@ -81,7 +73,7 @@ func NewBlockMaxScoreTable(ids []DocID, scores []float64) (*BlockMaxScoreTable, 
 	}
 	for i, key := range t.keys {
 		leaf := t.leafBase + i/scoreBlockSize
-		d := ScoredDoc{DocID: scoreKeyDocID(key), Score: t.scores[i]}
+		d := ScoredDoc{DocID: UnbiasDocID(key), Score: t.scores[i]}
 		if less(t.best[leaf], d) {
 			t.best[leaf] = d
 		}
@@ -100,7 +92,7 @@ func (t *BlockMaxScoreTable) Score(id DocID) (float64, bool) {
 	if !ValidDocID(id) {
 		return 0, false
 	}
-	key := scoreDocKey(id)
+	key := BiasedDocID(id)
 	i := t.lowerBound(key)
 	if i == len(t.keys) || t.keys[i] != key {
 		return 0, false
@@ -124,19 +116,6 @@ func (t *BlockMaxScoreTable) lowerBound(key uint64) int {
 	return sort.Search(len(t.keys), func(i int) bool { return t.keys[i] >= key })
 }
 
-func scoreDocKey(id DocID) uint64 {
-	if id < 0 {
-		return 1<<43 | uint64(-id)
-	}
-	return uint64(id)
-}
-func scoreKeyDocID(key uint64) DocID {
-	if key&(1<<43) != 0 {
-		return -DocID(key & MaxDocID)
-	}
-	return DocID(key)
-}
-
 func (t *BlockMaxScoreTable) NextCompetitive(entry EntryID, threshold ScoredDoc, missing MissingScoreMode) EntryID {
 	if entry.IsEnd() {
 		return entry
@@ -149,26 +128,25 @@ func (t *BlockMaxScoreTable) NextCompetitive(entry EntryID, threshold ScoredDoc,
 	if len(t.keys) == 0 || !less(threshold, t.best[1]) {
 		return EndEntryID
 	}
-	key := (uint64(entry) >> 4) & scoreDocKeyMask
+	// Segment v6 EntryID = [K:8 | biasedDocID:44 | conjIndex:8 | flags:4].
+	// DocID order runs once per K-group (not per (K, index)), so a suffix miss
+	// skips straight to the next K-group instead of restarting for every conjIndex.
+	key := (uint64(entry) >> 12) & biasedDocIDMask
 	start := t.lowerBound(key)
 	index := t.nextIndex(start, threshold)
-	// EntryID = [K:8 | conjunction index:8 | sign+magnitude:44 | flags:4].
-	// DocID order RESTARTS at every (K,index). A suffix bound only skips to the
-	// next prefix, never across all remaining K groups. Carry must not wrap
-	// the last prefix back to zero; EndEntryID is the end sentinel.
-	const prefixStep uint64 = 1 << 48
-	prefix := uint64(entry) &^ (prefixStep - 1)
+	const kStep uint64 = 1 << 56
+	kPrefix := uint64(entry) &^ (kStep - 1)
 	if index < 0 {
-		if prefix == ^(prefixStep - 1) {
+		if kPrefix == ^(kStep - 1) {
 			return EndEntryID
 		}
-		prefix += prefixStep
+		kPrefix += kStep
 		index = t.nextIndex(0, threshold) // root bound above guarantees a winner exists
 	}
-	target := EntryID(prefix | t.keys[index]<<4)
+	target := EntryID(kPrefix | t.keys[index]<<12)
 	if target < entry {
 		return entry
-	} // retain current include/exclude flag
+	} // retain current conjunction index and include/exclude flag
 	return target
 }
 
@@ -192,7 +170,7 @@ func (t *BlockMaxScoreTable) nextIndex(start int, threshold ScoredDoc) int {
 func (t *BlockMaxScoreTable) scanBlock(start int, threshold ScoredDoc) int {
 	end := min((start/scoreBlockSize+1)*scoreBlockSize, len(t.keys))
 	for i := start; i < end; i++ {
-		if less(threshold, ScoredDoc{DocID: scoreKeyDocID(t.keys[i]), Score: t.scores[i]}) {
+		if less(threshold, ScoredDoc{DocID: UnbiasDocID(t.keys[i]), Score: t.scores[i]}) {
 			return i
 		}
 	}

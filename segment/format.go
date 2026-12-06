@@ -6,13 +6,14 @@ import (
 	"github.com/echoface/be_indexer/core"
 )
 
-// MagicNumber identifies the only supported Segment format (v5).
-// v5 derives schema identity from canonical field metadata and uses field names
-// as the sole logical/physical identity.
-var MagicNumber = []byte("BEIDX\x00\x00\x05")
+// MagicNumber identifies the Segment v6 binary format.
+// v6 places biasedDocID above conjIndex in EntryID, uses zero-copy aligned
+// FlatDict and RangeIndex (BEIRNG3 with 64-bit offsets), and supports additive
+// schema evolution via MetaBlock.Fields.
+var MagicNumber = []byte("BEIDX\x00\x00\x06")
 
 const (
-	SegmentVersionV5 = 5
+	SegmentVersionV6 = 6
 
 	wildcardsBlockName = "__wildcards"
 	checksumPrefix     = "sha256:"
@@ -30,13 +31,6 @@ const (
 // MetaBlock defines the immutable segment footer metadata. Data blocks are
 // stored before the JSON footer; the final 8 bytes of the segment point to this
 // metadata block.
-//
-// BlockIndex maps a block name to a structured BlockDef carrying its (K, field,
-// kind), byte range and checksum inline. The structured fields let the reader
-// resolve blocks directly instead of parsing the block name string, and fold
-// the former separate BlockChecksums map into each BlockDef. The map is still
-// keyed by name so json.Marshal emits deterministic (key-sorted) bytes,
-// guaranteeing identical output across the in-memory and external builders.
 type MetaBlock struct {
 	Version        int                 `json:"version"`
 	DocCount       int                 `json:"doc_count"`
@@ -53,17 +47,25 @@ type FieldMetadata struct {
 	Encoder   string `json:"encoder"`
 }
 
-func schemaHashFromFieldDumps(fields []FieldMetadata) (string, error) {
+func schemaFromFieldDumps(fields []FieldMetadata) (core.Schema, error) {
 	schema := make(core.Schema, len(fields))
 	for _, field := range fields {
 		name := core.FieldName(field.Name)
 		if _, exists := schema[name]; exists {
-			return "", fmt.Errorf("duplicate field %s", name)
+			return nil, fmt.Errorf("duplicate field %s", name)
 		}
 		schema[name] = core.FieldOption{
 			IndexType: field.IndexType,
 			Encoder:   field.Encoder,
 		}
+	}
+	return schema, nil
+}
+
+func schemaHashFromFieldDumps(fields []FieldMetadata) (string, error) {
+	schema, err := schemaFromFieldDumps(fields)
+	if err != nil {
+		return "", err
 	}
 	return core.ComputeSchemaHash(schema)
 }

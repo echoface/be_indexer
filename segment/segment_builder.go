@@ -16,45 +16,38 @@ import (
 	"github.com/echoface/be_indexer/core"
 )
 
-// DefaultMaxDistinctKeysInMemory is the distinct-key spill threshold used by
-// streaming callers that want the framework default. It is deliberately NOT
-// applied implicitly by NewSegmentBuilder: MaxDistinctKeysInMemory <= 0 means
-// "disable spill", so a caller that wants bounded-memory streaming must resolve
-// this default explicitly.
-const DefaultMaxDistinctKeysInMemory = 1_000_000
+// DefaultMaxSpillBufferBytes is the default per-field byte budget (64 MiB) used
+// by streaming builders before spilling sorted runs to disk.
+const DefaultMaxSpillBufferBytes int64 = 64 << 20
 
 var ErrBuilderClosed = errors.New("segment builder is closed")
 
 // SegmentBuilderOptions configures a SegmentBuilder. The zero value builds the
 // entire segment in memory with no spill and no wildcards.
 type SegmentBuilderOptions struct {
-	// MaxDistinctKeysInMemory is the distinct-key threshold at which a field
-	// collector spills a sorted run to TmpDir. <= 0 disables spill entirely
-	// (in-memory only). When > 0, TmpDir must be non-empty.
-	MaxDistinctKeysInMemory int `json:"MaxPostingsInMemory"`
+	// MaxBufferBytes is the approximate per-field in-memory byte budget
+	// (keys + EntryIDs) at which a field collector spills a sorted run to TmpDir.
+	// <= 0 disables spill entirely (in-memory only). When > 0, TmpDir must be non-empty.
+	MaxBufferBytes int64
 	// TmpDir is the parent directory for spill runs. The builder creates and
 	// owns a private child directory; the parent and its other files are never
-	// removed. Ignored when MaxDistinctKeysInMemory <= 0.
+	// removed. Ignored when MaxBufferBytes <= 0.
 	TmpDir string
 	// Wildcards are the K=0 entries encoded into the __wildcards block.
 	Wildcards core.Entries
 	// WildcardsBlockFile, when non-empty, is a pre-sorted sidecar in
-	// encodeEntriesBlock format that is streamed into the __wildcards block
-	// instead of Wildcards. It takes precedence over Wildcards. The file is
-	// created by the caller after construction, so it is not validated here.
+	// encodeEntriesBlock format streamed into the __wildcards block instead of Wildcards.
 	WildcardsBlockFile string
+	// PostingEncoding selects the default physical posting list encoding for all
+	// fields in this segment. Zero value (PostingEncodingRaw) preserves explicit
+	// opt-in; PostingEncodingBlock128 compresses lists with count >= 128.
+	PostingEncoding PostingEncoding
+	// FieldPostingEncodings optionally overrides PostingEncoding for individual
+	// fields without affecting core.Schema or SchemaHash.
+	FieldPostingEncodings map[core.FieldName]PostingEncoding
 }
 
-// SegmentBuilder builds a complete memory-mappable segment. All posting and
-// indexing logic is delegated to per-field IndexBuilder instances; the framework
-// is responsible only for matching IndexBuilder instances to fields, scheduling
-// AddRecord/Build, and writing the segment binary format (MagicNumber, block
-// alignment, MetaBlock, wildcards).
-//
-// It is the single segment-construction path: with MaxDistinctKeysInMemory <= 0 it
-// behaves as a pure in-memory builder, and with a positive threshold plus TmpDir
-// it spills per-field sorted runs to disk (external sort). Both profiles emit
-// byte-identical segments.
+// SegmentBuilder builds a complete memory-mappable Segment v6 file.
 type SegmentBuilder struct {
 	docCount int
 	fields   map[string]FieldMetadata
@@ -63,25 +56,38 @@ type SegmentBuilder struct {
 	w      io.Writer
 	offset uint64
 
-	maxRecs            int
-	tmpDir             string
-	closed             bool
-	wildcards          core.Entries
-	wildcardsBlockFile string
+	maxBytes              int64
+	tmpDir                string
+	postingEncoding       PostingEncoding
+	fieldPostingEncodings map[core.FieldName]PostingEncoding
+	closed                bool
+	wildcards             core.Entries
+	wildcardsBlockFile    string
 
 	blockChecksums map[string]string
 	curChecksum    hash.Hash
 }
 
-// NewSegmentBuilder creates a single-use segment builder and, when spilling is
-// enabled, its private run directory. Call Close if construction is abandoned;
-// Write closes the builder on both success and failure. The writer is caller-owned.
+// NewSegmentBuilder creates a single-use segment builder.
 func NewSegmentBuilder(w io.Writer, opts SegmentBuilderOptions) (*SegmentBuilder, error) {
-	if opts.MaxDistinctKeysInMemory > 0 && opts.TmpDir == "" {
-		return nil, fmt.Errorf("segment builder: TmpDir is required when MaxDistinctKeysInMemory > 0")
+	if !opts.PostingEncoding.Valid() {
+		return nil, fmt.Errorf("segment builder: invalid posting encoding %v", opts.PostingEncoding)
+	}
+	var fieldEncs map[core.FieldName]PostingEncoding
+	if len(opts.FieldPostingEncodings) > 0 {
+		fieldEncs = make(map[core.FieldName]PostingEncoding, len(opts.FieldPostingEncodings))
+		for field, enc := range opts.FieldPostingEncodings {
+			if !enc.Valid() {
+				return nil, fmt.Errorf("segment builder: field %s has invalid posting encoding %v", field, enc)
+			}
+			fieldEncs[field] = enc
+		}
+	}
+	if opts.MaxBufferBytes > 0 && opts.TmpDir == "" {
+		return nil, fmt.Errorf("segment builder: TmpDir is required when MaxBufferBytes > 0")
 	}
 	var runDir string
-	if opts.MaxDistinctKeysInMemory > 0 {
+	if opts.MaxBufferBytes > 0 {
 		if err := os.MkdirAll(opts.TmpDir, 0o755); err != nil {
 			return nil, fmt.Errorf("segment spill parent: %w", err)
 		}
@@ -92,19 +98,20 @@ func NewSegmentBuilder(w io.Writer, opts SegmentBuilderOptions) (*SegmentBuilder
 		}
 	}
 	return &SegmentBuilder{
-		fields:             make(map[string]FieldMetadata),
-		builders:           make(map[string]IndexBuilder),
-		w:                  w,
-		maxRecs:            opts.MaxDistinctKeysInMemory,
-		tmpDir:             runDir,
-		wildcards:          append(core.Entries(nil), opts.Wildcards...),
-		wildcardsBlockFile: opts.WildcardsBlockFile,
-		blockChecksums:     make(map[string]string),
+		fields:                make(map[string]FieldMetadata),
+		builders:              make(map[string]IndexBuilder),
+		w:                     w,
+		maxBytes:              opts.MaxBufferBytes,
+		tmpDir:                runDir,
+		postingEncoding:       opts.PostingEncoding,
+		fieldPostingEncodings: fieldEncs,
+		wildcards:             append(core.Entries(nil), opts.Wildcards...),
+		wildcardsBlockFile:    opts.WildcardsBlockFile,
+		blockChecksums:        make(map[string]string),
 	}, nil
 }
 
-// NewInMemorySegmentBuilder creates the zero-spill convenience builder. It
-// cannot fail because spill is disabled, so TmpDir is never required.
+// NewInMemorySegmentBuilder creates the zero-spill convenience builder.
 func NewInMemorySegmentBuilder(w io.Writer) *SegmentBuilder {
 	b, _ := NewSegmentBuilder(w, SegmentBuilderOptions{})
 	return b
@@ -114,16 +121,11 @@ func (b *SegmentBuilder) SetDocCount(count int) {
 	b.docCount = count
 }
 
-// SetWildcards sets in-memory wildcard entries. Any previously configured
-// wildcard sidecar is cleared: the last source set wins.
 func (b *SegmentBuilder) SetWildcards(entries core.Entries) {
 	b.wildcards = append(b.wildcards[:0], entries...)
 	b.wildcardsBlockFile = ""
 }
 
-// SetWildcardsBlockFile streams the wildcard block from a pre-sorted sidecar
-// instead of in-memory entries. Any in-memory wildcard entries are cleared: the
-// last source set wins.
 func (b *SegmentBuilder) SetWildcardsBlockFile(path string) {
 	b.wildcardsBlockFile = path
 	b.wildcards = nil
@@ -142,9 +144,14 @@ func (b *SegmentBuilder) AddField(field core.FieldName, option core.FieldOption)
 		return fmt.Errorf("field %s already added", name)
 	}
 	indexName := normalized.IndexType
+	enc := b.postingEncoding
+	if override, ok := b.fieldPostingEncodings[field]; ok {
+		enc = override
+	}
 	env := BuilderEnv{
-		MaxDistinctKeysInMemory: b.maxRecs,
-		TmpDir:                  b.tmpDir,
+		MaxBufferBytes:  b.maxBytes,
+		TmpDir:          b.tmpDir,
+		PostingEncoding: enc,
 	}
 	cb, err := NewIndexBuilder(indexName, env)
 	if err != nil {
@@ -155,7 +162,6 @@ func (b *SegmentBuilder) AddField(field core.FieldName, option core.FieldOption)
 	return nil
 }
 
-// AddRecord delegates to the field's IndexBuilder.AddRecord.
 func (b *SegmentBuilder) AddRecord(field string, record any, entries []core.EntryID) error {
 	if b.closed {
 		return ErrBuilderClosed
@@ -167,8 +173,6 @@ func (b *SegmentBuilder) AddRecord(field string, record any, entries []core.Entr
 	return cb.AddRecord(record, entries)
 }
 
-// Write produces the final segment binary. Spill runs (when any) are removed
-// afterwards, whether Write succeeds or fails.
 func (b *SegmentBuilder) Write() (err error) {
 	if b.closed {
 		return ErrBuilderClosed
@@ -199,7 +203,7 @@ func (b *SegmentBuilder) Write() (err error) {
 	}
 
 	meta := MetaBlock{
-		Version:        SegmentVersionV5,
+		Version:        SegmentVersionV6,
 		DocCount:       b.docCount,
 		BlockIndex:     blockIndex,
 		WildcardsBlock: wildcardsBlockName,
@@ -213,8 +217,6 @@ func (b *SegmentBuilder) Write() (err error) {
 	}
 	meta.SchemaHash = schemaHash
 
-	// Fold field-block checksums registered by segmentBlockWriter into their
-	// BlockDef entries. The wildcards BlockDef already carries its checksum.
 	for name, sum := range b.blockChecksums {
 		if def, ok := blockIndex[name]; ok {
 			def.Checksum = sum
@@ -235,9 +237,6 @@ func (b *SegmentBuilder) Write() (err error) {
 	return b.writeBytes(footer)
 }
 
-// writeWildcardsBlock writes the __wildcards block from either the in-memory
-// entries (sorted here) or a pre-sorted sidecar streamed verbatim. Both sources
-// produce byte-identical blocks: the sidecar format equals encodeEntriesBlock.
 func (b *SegmentBuilder) writeWildcardsBlock(blockIndex map[string]BlockDef) error {
 	if err := b.alignTo8(); err != nil {
 		return err
@@ -265,9 +264,6 @@ func (b *SegmentBuilder) writeWildcardsBlock(blockIndex map[string]BlockDef) err
 	return nil
 }
 
-// copyFromFile streams the wildcard sidecar into the segment in bounded chunks,
-// keeping the running offset and block checksum in sync exactly as writeBytes
-// does for an in-memory slice. The whole sidecar is never materialized.
 func (b *SegmentBuilder) copyFromFile(path string) error {
 	f, err := os.Open(filepath.Clean(path))
 	if err != nil {
@@ -312,7 +308,8 @@ func (b *SegmentBuilder) alignTo8() error {
 	if pad == 0 {
 		return nil
 	}
-	return b.writeBytes(make([]byte, pad))
+	var zero [8]byte
+	return b.writeBytes(zero[:pad])
 }
 
 func (b *SegmentBuilder) beginBlock() {
@@ -329,9 +326,6 @@ func (b *SegmentBuilder) finishBlock() string {
 	return sum
 }
 
-// Close abandons any pending build and removes only this builder's private run
-// directory. It is idempotent, never closes the caller's writer, and can be
-// retried if removing the directory fails.
 func (b *SegmentBuilder) Close() error {
 	if b == nil {
 		return nil

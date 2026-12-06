@@ -3,23 +3,46 @@ package segment
 import (
 	"fmt"
 	"io"
+	"sync"
 
 	"github.com/echoface/be_indexer/core"
 )
 
-// BlockContext carries the posting block reference so index readers can produce
-// zero-copy PostingIterators at query time.
+// BlockContext carries the posting block reference and per-query CursorSink so
+// index readers can emit zero-copy, zero-allocation PostingIterators at query time.
 type BlockContext struct {
 	// PostingBlock contains the serialized postings referenced by this field's index.
 	PostingBlock []byte `json:"Pl"`
+	// Sink collects matched iterators for the current field lookup.
+	Sink *CursorSink `json:"-"`
+}
+
+// EmitPostingRef appends a pooled FlatPostingCursor for ref into ctx.Sink.
+func (ctx *BlockContext) EmitPostingRef(ref PostingRef) error {
+	return ctx.Sink.AddPostingRef(ctx.PostingBlock, ref)
+}
+
+// EmitPostingAtOffset appends a pooled FlatPostingCursor starting at offset in PostingBlock.
+func (ctx *BlockContext) EmitPostingAtOffset(offset uint64) error {
+	return ctx.Sink.AddPostingAtOffset(ctx.PostingBlock, offset)
+}
+
+// EmitEntries appends a pooled FlatPostingCursor over a sorted EntryID slice.
+func (ctx *BlockContext) EmitEntries(entries []core.EntryID) {
+	ctx.Sink.AddEntries(entries)
+}
+
+// EmitIterator appends a custom PostingIterator into ctx.Sink.
+func (ctx *BlockContext) EmitIterator(it core.PostingIterator) {
+	ctx.Sink.AddIterator(it)
 }
 
 // IndexReader reads a serialized index block and provides query access.
 // Instances are created during SegmentReader construction (cold path, once per
 // block) and queried during retrieval (hot path). Implementations must be safe
-// for concurrent MatchQuery calls.
+// for concurrent MatchQuery calls and emit matched cursors into ctx.Sink.
 type IndexReader interface {
-	MatchQuery(ctx BlockContext, field core.FieldName, query interface{}) ([]core.PostingIterator, error)
+	MatchQuery(ctx *BlockContext, field core.FieldName, query core.QueryKey) error
 }
 
 // IndexValidator validates references to a separate posting block after all
@@ -39,46 +62,34 @@ type IndexBuilder interface {
 }
 
 // BlockWriter allows index builders to write named blocks into the segment.
-// The framework derives the full block name from the current field name and
-// kind (e.g. kind="dict" on field "age" becomes "age_dict"). The framework
-// handles 8-byte alignment, offset tracking, checksums, and MetaBlock
-// registration.
 type BlockWriter interface {
 	WriteBlock(kind string, data []byte) error
 }
 
 // StreamBlockWriter is an optional extension of BlockWriter for builders that
 // can emit a block incrementally instead of materializing it as one []byte.
-// This lets a large postings block be written straight to the segment stream
-// without ever holding all its bytes in memory.
-//
-// A BlockWriter that does not implement StreamBlockWriter (e.g. a test double)
-// still works: callers detect the missing capability via a type assertion and
-// fall back to buffering the block and calling WriteBlock once.
 type StreamBlockWriter interface {
 	BlockWriter
-	// OpenBlock begins a block of the given kind. The returned BlockStream is
-	// written incrementally and MUST be closed exactly once; Close finalizes the
-	// block's size and checksum and registers it. Only one block may be open at a
-	// time on a given writer.
 	OpenBlock(kind string) (BlockStream, error)
 }
 
 // BlockStream is an in-progress block opened via StreamBlockWriter.OpenBlock.
-// Write appends payload bytes; Close finalizes the block. The bytes written
-// between OpenBlock and Close form the exact block payload (checksummed), the
-// same as the single []byte passed to WriteBlock.
 type BlockStream interface {
 	io.Writer
 	Close() error
 }
 
-// BuilderEnv carries build-time configuration from the framework to index
-// builders.
+// BuilderEnv carries build-time configuration from the framework to index builders.
 type BuilderEnv struct {
-	// MaxDistinctKeysInMemory is the spill threshold per collector, not a byte limit.
-	MaxDistinctKeysInMemory int    `json:"MaxPostingsInMemory"` // <= 0 disables spill (in-memory only)
-	TmpDir                  string // spill file directory when MaxDistinctKeysInMemory > 0
+	// MaxBufferBytes is the approximate in-memory byte budget (keys + EntryIDs)
+	// per field collector before spilling a sorted run to TmpDir.
+	// <= 0 disables spill (in-memory only).
+	MaxBufferBytes int64
+	// TmpDir is the spill file directory when MaxBufferBytes > 0.
+	TmpDir string
+	// PostingEncoding selects the physical encoding for posting lists written
+	// by this field's builder (zero value = PostingEncodingRaw).
+	PostingEncoding PostingEncoding
 }
 
 // IndexReaderFactory creates an IndexReader from serialized block bytes.
@@ -93,11 +104,17 @@ type IndexDef struct {
 	Builder IndexBuilderFactory
 }
 
-var registry = map[string]IndexDef{}
+var (
+	registryMu sync.RWMutex
+	registry   = map[string]IndexDef{}
+)
 
 // RegisterIndex installs a named index kind. kind is the value used in
 // FieldOption.IndexType (e.g. "default", "ac_matcher", "ext_range").
+// Safe for concurrent use; duplicate registrations panic.
 func RegisterIndex(kind string, def IndexDef) {
+	registryMu.Lock()
+	defer registryMu.Unlock()
 	if _, dup := registry[kind]; dup {
 		panic(fmt.Sprintf("RegisterIndex(%q): duplicate registration", kind))
 	}
@@ -106,7 +123,9 @@ func RegisterIndex(kind string, def IndexDef) {
 
 // NewIndexReader creates an IndexReader for the given kind.
 func NewIndexReader(kind string, blockBytes []byte) (IndexReader, error) {
+	registryMu.RLock()
 	e, ok := registry[kind]
+	registryMu.RUnlock()
 	if !ok {
 		return nil, fmt.Errorf("unknown index kind %q", kind)
 	}
@@ -118,7 +137,9 @@ func NewIndexReader(kind string, blockBytes []byte) (IndexReader, error) {
 
 // NewIndexBuilder creates an IndexBuilder for the given kind and env.
 func NewIndexBuilder(kind string, env BuilderEnv) (IndexBuilder, error) {
+	registryMu.RLock()
 	def, ok := registry[kind]
+	registryMu.RUnlock()
 	if !ok {
 		return nil, fmt.Errorf("unknown index kind %q", kind)
 	}
@@ -130,18 +151,14 @@ func NewIndexBuilder(kind string, env BuilderEnv) (IndexBuilder, error) {
 
 // HasIndex reports whether an index kind is registered.
 func HasIndex(kind string) bool {
+	registryMu.RLock()
 	_, ok := registry[kind]
+	registryMu.RUnlock()
 	return ok
 }
 
 // ValidateFieldOptions verifies that every field's IndexType resolves to a
-// registered index kind. An empty IndexType is treated as the default kind.
-//
-// This is the single guard that turns a missing side-effect import (e.g. a
-// caller forgot `import _ ".../container/fst"`) into a construction-time error
-// instead of a silent fallback to the default container at query time. The
-// parser package validates encoders but cannot see this registry (it must not
-// import segment), so IndexType validation lives here.
+// registered index kind.
 func ValidateFieldOptions(fields []core.SchemaField) error {
 	for _, field := range fields {
 		kind := field.Option.IndexType

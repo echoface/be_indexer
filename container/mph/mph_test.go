@@ -70,7 +70,9 @@ func TestContainerRoundTrip(t *testing.T) {
 			cr, err := mph.NewMPHReader(blob)
 			convey.So(err, convey.ShouldBeNil)
 
-			iters, err := cr.MatchQuery(segment.BlockContext{PostingBlock: pl}, "field", "hello")
+			var sink segment.CursorSink
+			err = cr.MatchQuery(&segment.BlockContext{PostingBlock: pl, Sink: &sink}, "field", core.StringQueryKey("hello"))
+			iters := sink.Iters
 			convey.So(err, convey.ShouldBeNil)
 			convey.So(len(iters), convey.ShouldEqual, 1)
 			convey.So(iters[0].Current(), convey.ShouldEqual, eid)
@@ -99,20 +101,26 @@ func TestContainerRoundTrip(t *testing.T) {
 			cr, err := mph.NewMPHReader(blob)
 			convey.So(err, convey.ShouldBeNil)
 
+			match := func(pl []byte, field core.FieldName, q core.QueryKey) ([]core.PostingIterator, error) {
+				var sink segment.CursorSink
+				err := cr.MatchQuery(&segment.BlockContext{PostingBlock: pl, Sink: &sink}, field, q)
+				return sink.Iters, err
+			}
+
 			convey.Convey("hit alpha", func() {
-				iters, err := cr.MatchQuery(segment.BlockContext{PostingBlock: postingBlock}, "f", "alpha")
+				iters, err := match(postingBlock, "f", core.StringQueryKey("alpha"))
 				convey.So(err, convey.ShouldBeNil)
 				convey.So(len(iters), convey.ShouldEqual, 1)
 				convey.So(iters[0].Current(), convey.ShouldEqual, eidA)
 			})
 			convey.Convey("hit gamma", func() {
-				iters, err := cr.MatchQuery(segment.BlockContext{PostingBlock: postingBlock}, "f", "gamma")
+				iters, err := match(postingBlock, "f", core.StringQueryKey("gamma"))
 				convey.So(err, convey.ShouldBeNil)
 				convey.So(len(iters), convey.ShouldEqual, 1)
 				convey.So(iters[0].Current(), convey.ShouldEqual, eidC)
 			})
 			convey.Convey("miss", func() {
-				iters, err := cr.MatchQuery(segment.BlockContext{PostingBlock: postingBlock}, "f", "delta")
+				iters, err := match(postingBlock, "f", core.StringQueryKey("delta"))
 				convey.So(err, convey.ShouldBeNil)
 				convey.So(len(iters), convey.ShouldEqual, 0)
 			})
@@ -124,7 +132,9 @@ func TestContainerRoundTrip(t *testing.T) {
 			blob, _ := buildMPH(cb)
 			cr, _ := mph.NewMPHReader(blob)
 
-			iters, err := cr.MatchQuery(segment.BlockContext{}, "f", "notfound")
+			var sink segment.CursorSink
+			err := cr.MatchQuery(&segment.BlockContext{Sink: &sink}, "f", core.StringQueryKey("notfound"))
+			iters := sink.Iters
 			convey.So(err, convey.ShouldBeNil)
 			convey.So(len(iters), convey.ShouldEqual, 0)
 		})
@@ -135,7 +145,8 @@ func TestContainerRoundTrip(t *testing.T) {
 			blob, _ := buildMPH(cb)
 			cr, _ := mph.NewMPHReader(blob)
 
-			_, err := cr.MatchQuery(segment.BlockContext{}, "f", 42)
+			var sink segment.CursorSink
+			err := cr.MatchQuery(&segment.BlockContext{Sink: &sink}, "f", core.Int64QueryKey(42))
 			convey.So(err, convey.ShouldNotBeNil)
 		})
 
@@ -174,12 +185,16 @@ func TestContainerRoundTrip(t *testing.T) {
 
 			for i := 0; i < size; i++ {
 				term := fmt.Sprintf("term_%06d", i)
-				iters, err := cr.MatchQuery(segment.BlockContext{PostingBlock: usePosting}, "f", term)
+				var sink segment.CursorSink
+				err := cr.MatchQuery(&segment.BlockContext{PostingBlock: usePosting, Sink: &sink}, "f", core.StringQueryKey(term))
+				iters := sink.Iters
 				convey.So(err, convey.ShouldBeNil)
 				convey.So(len(iters), convey.ShouldEqual, 1)
 			}
 
-			iters, err := cr.MatchQuery(segment.BlockContext{PostingBlock: usePosting}, "f", "not_a_term")
+			var missSink segment.CursorSink
+			err = cr.MatchQuery(&segment.BlockContext{PostingBlock: usePosting, Sink: &missSink}, "f", core.StringQueryKey("not_a_term"))
+			iters := missSink.Iters
 			convey.So(err, convey.ShouldBeNil)
 			convey.So(len(iters), convey.ShouldEqual, 0)
 		})
@@ -241,7 +256,7 @@ func TestExtensionEndToEnd(t *testing.T) {
 		})
 
 		convey.Convey("container block exists and answers directly", func() {
-			iters, err := reader.IndexQuery("city", mph.IndexName, "bj")
+			iters, err := reader.IndexQuery("city", mph.IndexName, core.StringQueryKey("bj"))
 			convey.So(err, convey.ShouldBeNil)
 			convey.So(len(iters), convey.ShouldEqual, 1)
 		})
@@ -365,15 +380,19 @@ func BenchmarkMPH_Find(b *testing.B) {
 				b.ResetTimer()
 				b.ReportAllocs()
 
+				var sink segment.CursorSink
+				bctx := segment.BlockContext{PostingBlock: usePosting, Sink: &sink}
 				switch sc.mode {
 				case 0:
 					term := keys[size/2]
 					for i := 0; i < b.N; i++ {
-						_, _ = cr.MatchQuery(segment.BlockContext{PostingBlock: usePosting}, "f", term)
+						sink.ResetQuery(1)
+						_ = cr.MatchQuery(&bctx, "f", core.StringQueryKey(term))
 					}
 				case 1:
 					for i := 0; i < b.N; i++ {
-						_, _ = cr.MatchQuery(segment.BlockContext{PostingBlock: usePosting}, "f", "zzzz_nonexistent")
+						sink.ResetQuery(1)
+						_ = cr.MatchQuery(&bctx, "f", core.StringQueryKey("zzzz_nonexistent"))
 					}
 				case 2:
 					idx := make([]string, b.N)
@@ -386,7 +405,8 @@ func BenchmarkMPH_Find(b *testing.B) {
 					}
 					b.ResetTimer()
 					for i := 0; i < b.N; i++ {
-						_, _ = cr.MatchQuery(segment.BlockContext{PostingBlock: usePosting}, "f", idx[i])
+						sink.ResetQuery(1)
+						_ = cr.MatchQuery(&bctx, "f", core.StringQueryKey(idx[i]))
 					}
 				}
 			})
@@ -443,18 +463,26 @@ func TestMPHQueryZeroAlloc(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reader: %v", err)
 	}
-	ctx := segment.BlockContext{PostingBlock: pl}
+	var sink segment.CursorSink
+	sink.ResetQuery(2)
+	ctx := segment.BlockContext{PostingBlock: pl, Sink: &sink}
 
 	// Warm up (first call may lazily allocate reader-internal state).
-	if _, err := cr.MatchQuery(ctx, "field", "hello"); err != nil {
+	if err := cr.MatchQuery(&ctx, "field", core.StringQueryKey("hello")); err != nil {
 		t.Fatalf("warmup: %v", err)
 	}
 
-	// A hit returns one cursor: EncodeFlatPostingList cursor construction is the
-	// only permitted allocation. Assert the term->[]byte conversion adds none by
-	// comparing hit vs miss: a miss returns nil and must be fully zero-alloc.
+	// With Segment v6 CursorSink pooling, BOTH hit and miss are 0 allocs!
+	hitAllocs := testing.AllocsPerRun(200, func() {
+		sink.ResetQuery(2)
+		_ = cr.MatchQuery(&ctx, "field", core.StringQueryKey("hello"))
+	})
+	if hitAllocs != 0 {
+		t.Fatalf("hit query should be zero-alloc, got %f", hitAllocs)
+	}
 	missAllocs := testing.AllocsPerRun(200, func() {
-		_, _ = cr.MatchQuery(ctx, "field", "nope")
+		sink.ResetQuery(2)
+		_ = cr.MatchQuery(&ctx, "field", core.StringQueryKey("nope"))
 	})
 	if missAllocs != 0 {
 		t.Fatalf("miss query should be zero-alloc, got %f (string->[]byte conversion leaked?)", missAllocs)

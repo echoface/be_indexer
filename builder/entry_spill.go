@@ -1,6 +1,7 @@
 package builder
 
 import (
+	"bufio"
 	"container/heap"
 	"crypto/sha256"
 	"encoding/binary"
@@ -18,6 +19,7 @@ const (
 	entriesSidecarMagicForBuild = "BEIENT1\x00"
 	defaultMaxEntriesInMemory   = 1_000_000
 	maxOpenEntryRunReaders      = 64
+	entrySpillIOBufSize         = 64 * 1024
 )
 
 type entryRunAccumulator struct {
@@ -35,7 +37,7 @@ func newEntryRunAccumulator(tmpDir string, maxEntriesInMemory int) *entryRunAccu
 	return &entryRunAccumulator{
 		tmpDir: tmpDir,
 		max:    maxEntriesInMemory,
-		buf:    make(core.Entries, 0, maxEntriesInMemory),
+		buf:    make(core.Entries, 0, min(maxEntriesInMemory, 1024)),
 	}
 }
 
@@ -74,16 +76,21 @@ func (a *entryRunAccumulator) WriteSidecar(dir, name string) (string, string, er
 		}
 	}()
 
+	bw := bufio.NewWriterSize(tmp, entrySpillIOBufSize)
 	h := sha256.New()
-	w := io.MultiWriter(tmp, h)
-	header := make([]byte, 16)
+	w := io.MultiWriter(bw, h)
+	var header [16]byte
 	copy(header[:8], entriesSidecarMagicForBuild)
 	binary.LittleEndian.PutUint64(header[8:16], a.count)
-	if _, err := w.Write(header); err != nil {
+	if _, err := w.Write(header[:]); err != nil {
 		_ = tmp.Close()
 		return "", "", err
 	}
 	if err := a.writeMergedEntries(w); err != nil {
+		_ = tmp.Close()
+		return "", "", err
+	}
+	if err := bw.Flush(); err != nil {
 		_ = tmp.Close()
 		return "", "", err
 	}
@@ -122,12 +129,18 @@ func (a *entryRunAccumulator) flush() error {
 		return err
 	}
 	name := f.Name()
+	bw := bufio.NewWriterSize(f, entrySpillIOBufSize)
 	for _, entry := range a.buf {
-		if err := writeEntryRunRecord(f, entry); err != nil {
+		if err := writeEntryRunRecord(bw, entry); err != nil {
 			_ = f.Close()
 			_ = os.Remove(name)
 			return err
 		}
+	}
+	if err := bw.Flush(); err != nil {
+		_ = f.Close()
+		_ = os.Remove(name)
+		return err
 	}
 	if err := f.Sync(); err != nil {
 		_ = f.Close()
@@ -178,7 +191,13 @@ func (a *entryRunAccumulator) mergeRunBatch(files []string) (string, error) {
 		return "", err
 	}
 	defer closeEntryRunReaders(readers)
-	if err := writeMergedEntryRuns(out, readers); err != nil {
+	bw := bufio.NewWriterSize(out, entrySpillIOBufSize)
+	if err := writeMergedEntryRuns(bw, readers); err != nil {
+		_ = out.Close()
+		_ = os.Remove(name)
+		return "", err
+	}
+	if err := bw.Flush(); err != nil {
 		_ = out.Close()
 		_ = os.Remove(name)
 		return "", err
@@ -213,6 +232,7 @@ func writeEntryRunRecord(w io.Writer, entry core.EntryID) error {
 
 type entryRunReader struct {
 	f     *os.File
+	br    *bufio.Reader
 	entry core.EntryID
 }
 
@@ -224,7 +244,10 @@ func openEntryRunReaders(files []string) ([]*entryRunReader, error) {
 			closeEntryRunReaders(readers)
 			return nil, err
 		}
-		readers = append(readers, &entryRunReader{f: f})
+		readers = append(readers, &entryRunReader{
+			f:  f,
+			br: bufio.NewReaderSize(f, entrySpillIOBufSize),
+		})
 	}
 	return readers, nil
 }
@@ -237,7 +260,7 @@ func closeEntryRunReaders(readers []*entryRunReader) {
 
 func (r *entryRunReader) Next() (bool, error) {
 	var buf [8]byte
-	if _, err := io.ReadFull(r.f, buf[:]); err != nil {
+	if _, err := io.ReadFull(r.br, buf[:]); err != nil {
 		if err == io.EOF {
 			return false, nil
 		}
@@ -254,11 +277,9 @@ type entryHeapItem struct {
 
 type entryHeap []entryHeapItem
 
-func (h entryHeap) Len() int { return len(h) }
-func (h entryHeap) Less(i, j int) bool {
-	return h[i].entry < h[j].entry
-}
-func (h entryHeap) Swap(i, j int) { h[i], h[j] = h[j], h[i] }
+func (h entryHeap) Len() int           { return len(h) }
+func (h entryHeap) Less(i, j int) bool { return h[i].entry < h[j].entry }
+func (h entryHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
 func (h *entryHeap) Push(x interface{}) {
 	*h = append(*h, x.(entryHeapItem))
 }

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	goahocorasick "github.com/anknown/ahocorasick"
+	"github.com/echoface/be_indexer/core"
 )
 
 // acHarness builds our DAT reader and remembers the ref->term mapping so tests
@@ -291,7 +292,8 @@ func TestACMatchQueryPropagatesPostingRefError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.MatchQuery(BlockContext{PostingBlock: make([]byte, 8)}, "keyword", "abc"); err == nil {
+	var sink CursorSink
+	if err := r.MatchQuery(&BlockContext{PostingBlock: make([]byte, 8), Sink: &sink}, "keyword", core.StringQueryKey("abc")); err == nil {
 		t.Fatal("expected out-of-range posting ref error")
 	}
 }

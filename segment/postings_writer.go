@@ -31,7 +31,7 @@ func (c *SortedPostingMerger) WritePostings(bw BlockWriter, onRef func(key []byt
 	}
 	defer it.Close()
 
-	pw := &postingBlockWriter{bw: bw}
+	pw := &postingBlockWriter{bw: bw, encoding: c.encoding}
 	n := 0
 	for it.Next() {
 		rec := it.Record()
@@ -62,11 +62,12 @@ func (c *SortedPostingMerger) WritePostings(bw BlockWriter, onRef func(key []byt
 // serializes one posting list at a time. It streams via StreamBlockWriter when
 // available, otherwise buffers and flushes in a single WriteBlock at close.
 type postingBlockWriter struct {
-	bw     BlockWriter
-	stream BlockStream // set when bw is a StreamBlockWriter
-	buf    []byte      // buffered fallback (bw is a plain BlockWriter)
-	relOff uint64      // running block-relative byte offset of the next list
-	opened bool
+	bw       BlockWriter
+	encoding PostingEncoding
+	stream   BlockStream // set when bw is a StreamBlockWriter
+	buf      []byte      // buffered fallback (bw is a plain BlockWriter)
+	relOff   uint64      // running block-relative byte offset of the next list
+	opened   bool
 }
 
 // add serializes one posting list, returns its block-relative PostingRef, and
@@ -83,11 +84,9 @@ func (p *postingBlockWriter) add(entries []core.EntryID) (PostingRef, error) {
 		p.opened = true
 	}
 	ref := PostingRef{Offset: p.relOff, Count: uint32(len(entries))}
-	// EncodeFlatPostingList allocates O(one posting list) — the accepted, per-term
-	// serialization cost — never the whole field at once. It also validates the
-	// entry count against the uint32 format limit, returning an error instead of
-	// panicking on an oversized posting list.
-	b, err := EncodeFlatPostingList(entries)
+	// EncodePostingList allocates O(one posting list) — never the whole field at
+	// once — and validates entry count and encoding invariants.
+	b, err := EncodePostingList(entries, p.encoding)
 	if err != nil {
 		return PostingRef{}, err
 	}

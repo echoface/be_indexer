@@ -10,11 +10,6 @@ import (
 // Query semantics:
 //
 //	Result = (FullResult - ChangedDocs) ∪ (DeltaResult - DeletedDocs)
-//
-// ChangedDocs contains every DocID that has any mutation in the delta window
-// (create/update/delete/recreate). DeletedDocs contains DocIDs whose final
-// state in this snapshot is deleted. Delta documents should be pre-compacted by
-// DocID/version before building the delta index.
 type IndexSnapshot struct {
 	Generation uint64
 
@@ -46,68 +41,110 @@ func (e *CompositeEngine) Snapshot() *IndexSnapshot {
 	return e.snapshot
 }
 
+// primaryFields returns the field map of the first non-nil engine so
+// CompositeEngine can encode Assignments once and reuse the encoded queries
+// across Full and all Delta layers.
+func (s *IndexSnapshot) primaryFields() map[core.FieldName]*runtimeField {
+	if s.FullEngine != nil {
+		return s.FullEngine.fields
+	}
+	for _, de := range s.DeltaEngines {
+		if de != nil {
+			return de.fields
+		}
+	}
+	return nil
+}
+
 // Retrieve returns matched DocIDs as a BitmapDocSet for assignments.
-//
-// Query semantics: Result = (FullResult - ChangedDocs) ∪ (DeltaResult - DeletedDocs)
-//
-// All filtering and merging uses batch bitmap set operations (AndNot, Or)
-// instead of per-document loops.
+// Assignments are encoded once and shared across Full and all Delta engines.
 func (e *CompositeEngine) Retrieve(queries core.Assignments, opts ...core.QueryOption) (*core.BitmapDocSet, error) {
 	if e == nil || e.snapshot == nil {
 		return core.NewBitmapDocSet(), nil
 	}
-
 	s := e.snapshot
+	primaryFields := s.primaryFields()
+	if primaryFields == nil {
+		return core.NewBitmapDocSet(), nil
+	}
 
-	// FullEngine.Retrieve already returns an independent, mutable bitmap, so we
-	// reuse it directly as the accumulator (no extra clone/copy). When there is
-	// no full engine, start from an empty set.
-	var fullSet *core.BitmapDocSet
-	if s.FullEngine != nil {
-		fullResult, err := s.FullEngine.Retrieve(queries, opts...)
-		if err != nil {
+	ctx := core.NewRetrieveCtx(queries, opts...)
+	if ctx.Collector != nil {
+		return nil, core.ErrDuplicateResultCollector
+	}
+	if ctx.Ctx != nil {
+		if err := ctx.Ctx.Err(); err != nil {
 			return nil, err
 		}
-		fullSet = fullResult
+	}
+
+	scratch := pickScratch()
+	defer scratch.release()
+
+	encoded, err := encodeAssignmentsWithFields(&ctx, primaryFields, queries, scratch)
+	if err != nil {
+		return nil, err
+	}
+	// Clear runtime pointers so each layer resolves its own segment handles.
+	for i := range encoded {
+		encoded[i].runtime = nil
+	}
+
+	var fullSet *core.BitmapDocSet
+	if s.FullEngine != nil {
+		c := core.PickCollector()
+		ctx.Collector = c
+		err := s.FullEngine.retrieveEncoded(&ctx, encoded, scratch)
+		if err != nil {
+			core.PutCollector(c)
+			return nil, err
+		}
+		fullSet = c.Bitmap().Clone()
+		core.PutCollector(c)
 	} else {
 		fullSet = core.NewBitmapDocSet()
 	}
 
-	// Merge every delta engine's result. Like fullSet, the first delta result
-	// is reused directly as the accumulator; subsequent ones are Or'ed in.
-	// With no delta engine, deltaSet stays nil (Or/AndNot are nil-safe).
 	var deltaSet *core.BitmapDocSet
 	for _, deltaEngine := range s.DeltaEngines {
-		deltaResult, err := deltaEngine.Retrieve(queries, opts...)
+		if deltaEngine == nil {
+			continue
+		}
+		c := core.PickCollector()
+		ctx.Collector = c
+		err := deltaEngine.retrieveEncoded(&ctx, encoded, scratch)
 		if err != nil {
+			core.PutCollector(c)
 			return nil, err
 		}
+		res := c.Bitmap().Clone()
+		core.PutCollector(c)
 		if deltaSet == nil {
-			deltaSet = deltaResult
+			deltaSet = res
 		} else {
-			deltaSet.Or(deltaResult)
+			deltaSet.Or(res)
 		}
 	}
 
-	// Batch filter: FullResult - ChangedDocs
 	if s.ChangedDocs.Cardinality() > 0 {
 		fullSet.AndNot(s.ChangedDocs)
 	}
-	// Batch filter: DeltaResult - DeletedDocs
 	if s.DeletedDocs.Cardinality() > 0 {
 		deltaSet.AndNot(s.DeletedDocs)
 	}
 
-	// Merge delta into full. Since ChangedDocs already removed full's stale
-	// entries, delta naturally has priority for updates.
 	fullSet.Or(deltaSet)
 	return fullSet, nil
 }
 
 // RetrieveWithCollector streams visible full+delta matches through one shared
-// collector. Ordinary collectors receive unique IDs; duplicate-tolerant ones
-// own deduplication. CollectStop stops all remaining layers. Score pruning is
-// routed by CompetitiveCollector capability, independently of deduplication.
+// collector, encoding Assignments once across all layers.
+//
+// When collector implements CompetitiveCollector (e.g. scored TopKCollector),
+// Delta layers run BEFORE Full: because (Full \ ChangedDocs) and
+// (Delta \ DeletedDocs) are strictly disjoint, running the small, fresh Delta
+// layer first populates the Top-K heap cheaply and raises the pruning threshold
+// before scanning the large Full index.
 func (e *CompositeEngine) RetrieveWithCollector(
 	queries core.Assignments, collector core.ResultCollector, opts ...core.QueryOption,
 ) error {
@@ -118,35 +155,76 @@ func (e *CompositeEngine) RetrieveWithCollector(
 		return nil
 	}
 	s := e.snapshot
-	filtered := &filteredCollector{next: prepareCollector(collector), deny: s.ChangedDocs}
+	primaryFields := s.primaryFields()
+	if primaryFields == nil {
+		return nil
+	}
+
+	ctx := core.NewRetrieveCtx(queries, opts...)
+	if ctx.Collector != nil {
+		return core.ErrDuplicateResultCollector
+	}
+	if ctx.Ctx != nil {
+		if err := ctx.Ctx.Err(); err != nil {
+			return err
+		}
+	}
+
+	filtered := &filteredCollector{next: prepareCollector(collector)}
 	var sink core.ResultCollector = filtered
+	isCompetitive := false
 	if next, ok := filtered.next.(core.CompetitiveCollector); ok {
 		sink = &competitiveFilteredCollector{filteredCollector: filtered, competitive: next}
+		isCompetitive = true
 	}
-	if s.FullEngine != nil {
-		if err := s.FullEngine.RetrieveWithCollector(queries, sink, opts...); err != nil {
+	ctx.Collector = sink
+
+	scratch := pickScratch()
+	defer scratch.release()
+
+	encoded, err := encodeAssignmentsWithFields(&ctx, primaryFields, queries, scratch)
+	if err != nil {
+		return err
+	}
+	for i := range encoded {
+		encoded[i].runtime = nil
+	}
+
+	runFull := func() error {
+		if s.FullEngine == nil || filtered.stopped {
+			return nil
+		}
+		filtered.deny = s.ChangedDocs
+		return s.FullEngine.retrieveEncoded(&ctx, encoded, scratch)
+	}
+	runDeltas := func() error {
+		filtered.deny = s.DeletedDocs
+		for _, delta := range s.DeltaEngines {
+			if filtered.stopped {
+				break
+			}
+			if delta == nil {
+				continue
+			}
+			if err := delta.retrieveEncoded(&ctx, encoded, scratch); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	if isCompetitive && !ctx.DisableScorePruning {
+		if err := runDeltas(); err != nil {
 			return err
 		}
+		return runFull()
 	}
-	filtered.deny = s.DeletedDocs
-	for _, delta := range s.DeltaEngines {
-		if filtered.stopped {
-			break
-		}
-		if delta == nil {
-			continue
-		}
-		if err := delta.RetrieveWithCollector(queries, sink, opts...); err != nil {
-			return err
-		}
+	if err := runFull(); err != nil {
+		return err
 	}
-	return nil
+	return runDeltas()
 }
 
-// filteredCollector wraps a downstream collector with a DocID deny set:
-// members are silently dropped without consuming TopK quota. It implements
-// the full-side (ChangedDocs) and delta-side (DeletedDocs) filters needed by
-// RetrieveTopK.
 type filteredCollector struct {
 	next    core.ResultCollector
 	deny    *core.BitmapDocSet
@@ -172,14 +250,10 @@ type competitiveFilteredCollector struct {
 	competitive core.CompetitiveCollector
 }
 
-// NextCandidate preserves the shared collector's certified score skips. Denied
-// documents never reach Add, so their scores cannot raise the heap threshold.
 func (c *competitiveFilteredCollector) NextCandidate(entry core.EntryID) core.EntryID {
 	return c.competitive.NextCandidate(entry)
 }
 
-// Close releases all engines (and their segment readers) owned by this snapshot.
-// Callers must ensure no in-flight query still references the snapshot.
 func (s *IndexSnapshot) Close() error {
 	if s == nil {
 		return nil
@@ -199,7 +273,6 @@ func (s *IndexSnapshot) Close() error {
 	return firstErr
 }
 
-// Close releases the underlying snapshot resources.
 func (e *CompositeEngine) Close() error {
 	if e == nil {
 		return nil

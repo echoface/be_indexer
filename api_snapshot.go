@@ -18,10 +18,12 @@ type (
 	FullIndexDescriptor     = manifest.FullIndexDescriptor
 	DeltaIndexDescriptor    = manifest.DeltaIndexDescriptor
 	SnapshotManifestRequest = builder.SnapshotManifestRequest
+	GCOptions               = manifest.GCOptions
+	GCReport                = manifest.GCReport
 )
 
 const (
-	FormatVersionSegmentV5        = manifest.FormatVersionSegmentV5
+	FormatVersionSegmentV6        = manifest.FormatVersionSegmentV6
 	SegmentLoadHeapVerify         = loader.SegmentLoadHeapVerify
 	SegmentLoadMmapVerify         = loader.SegmentLoadMmapVerify
 	SegmentLoadMmapTrustPublished = loader.SegmentLoadMmapTrustPublished
@@ -66,4 +68,10 @@ func PublishCurrent(root, ref string) error { return manifest.PublishCurrent(roo
 // WriteDocIDsSidecar writes a deterministic signed-ID sidecar and its checksum.
 func WriteDocIDsSidecar(dir, name string, ids []DocID) (string, string, error) {
 	return manifest.WriteDocIDsSidecar(dir, name, ids)
+}
+
+// GCGenerations safely removes unreferenced old manifests, full/delta generation
+// directories, and aged orphaned tmp/building-* directories under root.
+func GCGenerations(root string, opts GCOptions) (GCReport, error) {
+	return manifest.GCGenerations(root, opts)
 }

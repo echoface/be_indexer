@@ -25,7 +25,7 @@ func bruteStab(intervals []Interval, q int64) []core.EntryID {
 
 func stabResult(t *testing.T, ri *RangeIndex, q int64) []core.EntryID {
 	t.Helper()
-	iters, err := ri.Stab("f", q)
+	iters, err := ri.Stab(q)
 	if err != nil {
 		t.Fatalf("stab %d: %v", q, err)
 	}
@@ -335,9 +335,12 @@ func BenchmarkRangeIndexQuery(b *testing.B) {
 			if err != nil {
 				b.Fatal(err)
 			}
+			var sink CursorSink
+			bctx := BlockContext{Sink: &sink}
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
-				reader.MatchQuery(BlockContext{}, "test", int64(rng.Intn(1000000)))
+				sink.ResetQuery(8)
+				_ = reader.MatchQuery(&bctx, "test", core.Int64QueryKey(int64(rng.Intn(1000000))))
 			}
 		})
 	}
@@ -391,8 +394,8 @@ func TestRangeBuilderSpillParity(t *testing.T) {
 	rng := rand.New(rand.NewSource(7))
 	intervals := pointHeavyIntervals(rng, 5000)
 
-	inMem := collectRangeBlock(t, BuilderEnv{MaxDistinctKeysInMemory: 0, TmpDir: ""}, intervals)
-	spilled := collectRangeBlock(t, BuilderEnv{MaxDistinctKeysInMemory: 128, TmpDir: t.TempDir()}, intervals)
+	inMem := collectRangeBlock(t, BuilderEnv{MaxBufferBytes: 0, TmpDir: ""}, intervals)
+	spilled := collectRangeBlock(t, BuilderEnv{MaxBufferBytes: 4096, TmpDir: t.TempDir()}, intervals)
 
 	riMem, err := NewRangeReader(inMem)
 	if err != nil {

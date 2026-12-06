@@ -117,7 +117,7 @@ func TestOpenIndexLoadsFullDeltaSnapshot(t *testing.T) {
 		IndexName:       "test-index",
 		Generation:      2,
 		SchemaHash:      loaderSchemaHash(t),
-		FormatVersion:   manifest.FormatVersionSegmentV5,
+		FormatVersion:   manifest.FormatVersionSegmentV6,
 		PostingEncoding: "conjid64-entryid64-v1",
 		Full: manifest.FullIndexDescriptor{
 			Generation:        1,
@@ -175,7 +175,7 @@ func TestOpenIndexRejectsChecksumMismatch(t *testing.T) {
 		IndexName:       "test-index",
 		Generation:      1,
 		SchemaHash:      loaderSchemaHash(t),
-		FormatVersion:   manifest.FormatVersionSegmentV5,
+		FormatVersion:   manifest.FormatVersionSegmentV6,
 		PostingEncoding: "conjid64-entryid64-v1",
 		Full: manifest.FullIndexDescriptor{
 			Generation:        1,
@@ -202,7 +202,7 @@ func TestOpenIndexRejectsSchemaMismatch(t *testing.T) {
 		IndexName:       "test-index",
 		Generation:      1,
 		SchemaHash:      loaderSchemaHash(t),
-		FormatVersion:   manifest.FormatVersionSegmentV5,
+		FormatVersion:   manifest.FormatVersionSegmentV6,
 		PostingEncoding: "conjid64-entryid64-v1",
 		Full: manifest.FullIndexDescriptor{
 			Generation:        1,
@@ -243,7 +243,7 @@ func TestOpenIndexMultipleDeltasUpdateOverridesOlderDelta(t *testing.T) {
 		IndexName:       "test-index",
 		Generation:      3,
 		SchemaHash:      loaderSchemaHash(t),
-		FormatVersion:   manifest.FormatVersionSegmentV5,
+		FormatVersion:   manifest.FormatVersionSegmentV6,
 		PostingEncoding: "conjid64-entryid64-v1",
 		Full:            manifest.FullIndexDescriptor{Generation: 1, SnapshotWatermark: 100, Path: "full/full-000001", Segments: []manifest.SegmentDescriptor{fullSeg}},
 		Deltas: []manifest.DeltaIndexDescriptor{
@@ -302,7 +302,7 @@ func TestOpenIndexWithMmap(t *testing.T) {
 		IndexName:       "test-index",
 		Generation:      1,
 		SchemaHash:      loaderSchemaHash(t),
-		FormatVersion:   manifest.FormatVersionSegmentV5,
+		FormatVersion:   manifest.FormatVersionSegmentV6,
 		PostingEncoding: "conjid64-entryid64-v1",
 		Full: manifest.FullIndexDescriptor{
 			Generation:        1,
@@ -367,7 +367,7 @@ func TestOpenIndexWithMmapVerifiesBlockChecksumByDefault(t *testing.T) {
 		IndexName:       "mmap-checksum-test",
 		Generation:      1,
 		SchemaHash:      loaderSchemaHash(t),
-		FormatVersion:   manifest.FormatVersionSegmentV5,
+		FormatVersion:   manifest.FormatVersionSegmentV6,
 		PostingEncoding: "conjid64-entryid64-v1",
 		Full: manifest.FullIndexDescriptor{
 			Generation:        1,
@@ -410,7 +410,7 @@ func TestOpenIndexWithMmapRejectsManifestSizeMismatch(t *testing.T) {
 		IndexName:       "mmap-size-test",
 		Generation:      1,
 		SchemaHash:      loaderSchemaHash(t),
-		FormatVersion:   manifest.FormatVersionSegmentV5,
+		FormatVersion:   manifest.FormatVersionSegmentV6,
 		PostingEncoding: "conjid64-entryid64-v1",
 		Full: manifest.FullIndexDescriptor{
 			Generation:        1,
@@ -443,7 +443,7 @@ func TestLoadSnapshotFailureAfterFullLoadCanBeRepeated(t *testing.T) {
 		IndexName:       "failed-load-cleanup-test",
 		Generation:      2,
 		SchemaHash:      loaderSchemaHash(t),
-		FormatVersion:   manifest.FormatVersionSegmentV5,
+		FormatVersion:   manifest.FormatVersionSegmentV6,
 		PostingEncoding: "conjid64-entryid64-v1",
 		Full: manifest.FullIndexDescriptor{
 			Generation:        1,

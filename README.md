@@ -1,6 +1,6 @@
 # be_indexer
 
-基于 VLDB 09 论文 *Indexing Boolean Expressions* 的高性能布尔表达式索引 SDK，提供读写分离、mmap 友好的 Segment v5，以及 full + delta 增量快照。
+基于 VLDB 09 论文 *Indexing Boolean Expressions* 的高性能布尔表达式索引 SDK，提供读写分离、全零拷贝 mmap 友好的 **Segment v6**、增量 Schema 演进、布尔 AST→DNF 编译器、Exact Top-K 以及 full + delta 增量快照。
 
 项目首先保证布尔规则语义、数据完整性和线上可用性，再通过 mmap zero-copy、游标归并、外排和对象复用降低延迟与内存开销。低分配是性能手段，不是削弱功能的约束。
 
@@ -194,14 +194,15 @@ Manifest 引用是不可变的：`PublishManifest` 拒绝覆盖同名 manifest�
 
 ## Core Algorithms
 
-### ID Encoding: K directly in EntryID
+### ID Encoding: K + BiasedDocID in EntryID (Segment v6)
 
 ```
-ConjID  = [ reserved(4) | K(8) | index(8) | negSign(1) | docID(43) ]
+ConjID  = [ reserved(4) | K(8) | biasedDocID(44) | index(8) ]
 EntryID = ConjID << 4 | incl/excl
+        = [ K(8) | biasedDocID(44) | index(8) | reserved(3) | incl(1) ]
 ```
 
-K (conjunction size: number of INCLUDE predicates) occupies bits 56–63 of EntryID. All EntryIDs with the same K sort together naturally — no physical K-bucketing needed. K is read dynamically via `conjID.IncludeCount()` during query.
+`biasedDocID = uint64(docID + MaxDocID)` preserves signed `DocID` order within each K-group and groups all conjunctions of the same document contiguously. K occupies bits 56–63, so K-groups sort naturally and Top-K `BlockMaxScoreTable` pruning restarts only once per K-group (not per `(K, index)`). Hidden/matched documents can skip all remaining conjunctions of the same DocID in one jump via `DocNextEntryID(K, docID)`.
 
 ### matchConjunctions: Single-Pass Multiway Merge
 
@@ -291,12 +292,12 @@ A pre-built roaring64 sidecar is available as an optional storage/load optimizat
 
 ---
 
-## Segment Binary Format (v5)
+## Segment Binary Format (v6)
 
 <div style="font-family: 'SF Mono', 'Fira Code', monospace; font-size: 12px; margin: 20px 0; line-height: 1.6;">
   <div style="display: flex; flex-direction: column; gap: 0; max-width: 560px;">
     <div style="background: #e0e0e0; border: 1px solid #999; border-radius: 4px; padding: 6px 12px; font-weight: 600;">
-      MagicNumber &nbsp; <code>"BEIDX\0\0\5"</code> <span style="color: #888;">(8B)</span>
+      MagicNumber &nbsp; <code>"BEIDX\0\0\6"</code> <span style="color: #888;">(8B)</span>
     </div>
     <div style="text-align: center; color: #999;">▼</div>
     <div style="border: 2px solid #666; border-radius: 6px; padding: 10px 12px; background: #f8fdf8;">
@@ -336,6 +337,8 @@ A pre-built roaring64 sidecar is available as an optional storage/load optimizat
 
 Posting/wildcard 块按 8 字节对齐，在 little-endian 主机上可直接映射。big-endian 或非对齐输入显式按 little-endian 解码。Reader 在打开时校验结构、字典顺序、range 拓扑和内置容器的 posting 引用；关闭 checksum 不会关闭结构校验。
 
+每条倒排链以 8 字节自描述头 `[Count uint32 | Flags uint32]` 开头：默认 `PostingEncodingRaw` (`Flags=0`) 为零解码 8B 平面数组；构建时可显式 opt-in 启用 `PostingEncodingBlock128` (`Flags=1`，支持 Segment 级默认与 `FieldPostingEncodings` 字段级覆盖，不改变 `SchemaHash`)，对长度 ≥ 128 的倒排链按 128-entry 块差值位打包并附零拷贝 Skip Table，全 5 个容器透明兼容，详见 [Segment v6 RFC](docs/design/segment-v6-rfc.md)。
+
 ---
 
 ## Pluggable Containers
@@ -362,12 +365,13 @@ Custom containers implement `IndexBuilder` / `IndexReader` and register at init.
 
 Tokenizers convert typed values to string terms for the inverted index. The `FieldOption.Encoder` field selects the tokenizer (defaults to `default` when empty, independently of `IndexType`):
 
-| Tokenizer | Input | Output | `FieldOption.Encoder` |
+| Tokenizer / Encoder | Input | Output | `FieldOption.Encoder` |
 |:----------|:------|:-------|:------------------------|
-| `default` | `string` | identity | `"default"` |
-| `number` | `int`/`int64` | `"<int>"` | `"number"` |
-| `geohash` | `[lat, lng]` | geohash prefixes | `"geohash"` |
-| [`proximitygeo`](docs/architecture/indexes/proximitygeo.md) | `(lat, lng, radius)` | geohash covering cells (stored in the default container) | `"proximitygeo"` |
+| `default` | `string` / scalar | string terms | `"default"` |
+| `number` | exact integers (rejects fractional floats & uint64 overflow) | `"<int>"` | `"number"` |
+| `ext_range` | `=`, `>`, `>=`, `<`, `<=`, `Between` (query accepts scalar or slice) | int64 intervals / points | `"ext_range"` |
+| `ac_matcher` | pattern strings / query text | AC automaton refs | `"ac_matcher"` |
+| [`proximitygeo`](docs/architecture/indexes/proximitygeo.md) | `geo.GeoParam` / `geo.GeoQuery` | geohash covering cells (default container) | `"proximitygeo"` |
 
 Custom tokenizers implement `parser.ValueTokenizer` and register via `parser.RegisterValueTokenizer`; custom predicate encoders implement `parser.PredicateEncoder` and register via `parser.RegisterPredicateEncoder`.
 
@@ -419,6 +423,7 @@ go vet ./...
   complexity, and on-disk layout
 
 **设计**
+- [Segment v6 RFC](docs/design/segment-v6-rfc.md) — EntryID v6 位布局、零拷贝 FlatDict/RangeIndex v6、Block128 倒排块压缩与增量 Schema 演进
 - [Exact Top K](docs/design/topk.md) — global top-k retrieval and score sidecar
 
 **历史记录**

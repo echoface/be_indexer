@@ -63,6 +63,36 @@ func ComputeSchemaHash(schema Schema) (string, error) {
 	return computeNormalizedSchemaHash(normalized), nil
 }
 
+// ValidateSchemaCompatible checks additive schema evolution compatibility:
+// every field present in artifactSchema (a built segment or manifest) must exist
+// in runtimeSchema with identical canonical (IndexType, Encoder).
+// runtimeSchema may declare additional fields not yet present in artifactSchema;
+// those fields simply produce no postings when querying the older artifact.
+func ValidateSchemaCompatible(artifactSchema, runtimeSchema Schema) error {
+	artFields, err := NormalizeSchema(artifactSchema)
+	if err != nil {
+		return fmt.Errorf("artifact schema invalid: %w", err)
+	}
+	rtFields, err := NormalizeSchema(runtimeSchema)
+	if err != nil {
+		return fmt.Errorf("runtime schema invalid: %w", err)
+	}
+	rtMap := make(map[FieldName]FieldOption, len(rtFields))
+	for _, f := range rtFields {
+		rtMap[f.Field] = f.Option
+	}
+	for _, af := range artFields {
+		rtOpt, ok := rtMap[af.Field]
+		if !ok {
+			return fmt.Errorf("schema incompatible: runtime schema missing artifact field %q", af.Field)
+		}
+		if rtOpt != af.Option {
+			return fmt.Errorf("schema incompatible: field %q option mismatch: artifact=%+v runtime=%+v", af.Field, af.Option, rtOpt)
+		}
+	}
+	return nil
+}
+
 func computeNormalizedSchemaHash(normalized []SchemaField) string {
 	h := sha256.New()
 	writeSchemaHashString(h, schemaHashDomain)

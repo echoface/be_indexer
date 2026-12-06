@@ -27,8 +27,7 @@ func TestFlatPostingList(t *testing.T) {
 		t.Fatalf("expected count 5, got %d", pl.count)
 	}
 
-	term := core.NewTerm("test", "val")
-	cursor := pl.NewPostingCursor(term)
+	cursor := pl.NewPostingCursor()
 
 	if cursor.Current() != 10 {
 		t.Fatalf("expected 10, got %d", cursor.Current())

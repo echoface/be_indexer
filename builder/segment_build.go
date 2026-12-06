@@ -24,6 +24,16 @@ type BuildSegmentsFromDocsOptions struct {
 	// MaxDocsPerSegment limits how many docs are built into one segment.
 	// <= 0 means "no limit" (single segment).
 	MaxDocsPerSegment int
+	// IgnoreUnindexedFields tolerates documents that reference fields absent from
+	// the schema. Default (false) fails the build.
+	IgnoreUnindexedFields bool
+	// PostingEncoding selects the default physical posting list encoding for
+	// segments built by this call. Zero value (PostingEncodingRaw) preserves
+	// explicit opt-in; PostingEncodingBlock128 compresses lists with count >= 128.
+	PostingEncoding segment.PostingEncoding
+	// FieldPostingEncodings optionally overrides PostingEncoding per field
+	// without affecting core.Schema or SchemaHash.
+	FieldPostingEncodings map[core.FieldName]segment.PostingEncoding
 }
 
 // BuildSegmentFromDocsOptions controls single-segment physical format options.
@@ -31,6 +41,13 @@ type BuildSegmentFromDocsOptions struct {
 	// IgnoreUnindexedFields tolerates documents that reference fields absent from
 	// the schema. Default (false) fails the build; see NormalizeOptions.
 	IgnoreUnindexedFields bool
+	// PostingEncoding selects the default physical posting list encoding.
+	// Zero value (PostingEncodingRaw) preserves explicit opt-in;
+	// PostingEncodingBlock128 compresses lists with count >= 128.
+	PostingEncoding segment.PostingEncoding
+	// FieldPostingEncodings optionally overrides PostingEncoding per field
+	// without affecting core.Schema or SchemaHash.
+	FieldPostingEncodings map[core.FieldName]segment.PostingEncoding
 }
 
 func (o BuildSegmentFromDocsOptions) normalizeOptions() NormalizeOptions {
@@ -40,7 +57,7 @@ func (o BuildSegmentFromDocsOptions) normalizeOptions() NormalizeOptions {
 // BuildSegmentsFromDocs exports docs into one or multiple mmap segments.
 //
 // It calls newWriter for each segment (segIdx starts from 0).
-// Every Segment v5 embeds its own wildcard entries.
+// Every Segment v6 embeds its own wildcard entries.
 func BuildSegmentsFromDocs(
 	newWriter func(segIdx int) (io.Writer, error),
 	schema core.Schema,
@@ -51,17 +68,25 @@ func BuildSegmentsFromDocs(
 	if err != nil {
 		return 0, err
 	}
+	if err := validatePostingEncodingOptions(codec, opt.PostingEncoding, opt.FieldPostingEncodings); err != nil {
+		return 0, err
+	}
 	// Validate the complete corpus before creating any writer. This makes the
 	// failure boundary identical for single- and multi-segment builds.
 	if err := validateUniqueDocIDs(docs); err != nil {
 		return 0, err
+	}
+	segOpts := BuildSegmentFromDocsOptions{
+		IgnoreUnindexedFields: opt.IgnoreUnindexedFields,
+		PostingEncoding:       opt.PostingEncoding,
+		FieldPostingEncodings: opt.FieldPostingEncodings,
 	}
 	if opt.MaxDocsPerSegment <= 0 || opt.MaxDocsPerSegment >= len(docs) {
 		w, err := newWriter(0)
 		if err != nil {
 			return 0, err
 		}
-		err = writeSegmentFromDocsWithCodec(w, codec, docs, BuildSegmentFromDocsOptions{})
+		err = writeSegmentFromDocsWithCodec(w, codec, docs, segOpts)
 		if err != nil {
 			return 0, err
 		}
@@ -80,10 +105,7 @@ func BuildSegmentsFromDocs(
 			return segIdx, err
 		}
 
-		// Reuse the single-segment path so each segment embeds a sorted
-		// __wildcards block (SetWildcards + Write). Loader recovery depends
-		// exclusively on these per-segment wildcard blocks.
-		err = writeSegmentFromDocsWithCodec(w, codec, chunk, BuildSegmentFromDocsOptions{})
+		err = writeSegmentFromDocsWithCodec(w, codec, chunk, segOpts)
 		if err != nil {
 			return segIdx + 1, err
 		}
@@ -107,9 +129,9 @@ func validateUniqueDocIDs(docs []*core.Document) error {
 	return nil
 }
 
-// BuildSegmentFromDocs exports documents into a v5 segment. Z-Entries and block
-// checksums are always embedded by the writer; opts carries schema metadata and
-// normalization behavior.
+// BuildSegmentFromDocs exports documents into a v6 segment. Z-Entries and block
+// checksums are always embedded by the writer; opts carries physical encoding
+// and normalization behavior.
 func BuildSegmentFromDocs(w io.Writer, schema core.Schema, docs []*core.Document, opts BuildSegmentFromDocsOptions) error {
 	codec, err := parser.NewSchemaCodec(schema)
 	if err != nil {
@@ -118,7 +140,25 @@ func BuildSegmentFromDocs(w io.Writer, schema core.Schema, docs []*core.Document
 	return buildSegmentFromDocsWithCodec(w, codec, docs, opts)
 }
 
+func validatePostingEncodingOptions(codec *parser.SchemaCodec, def segment.PostingEncoding, overrides map[core.FieldName]segment.PostingEncoding) error {
+	if !def.Valid() {
+		return fmt.Errorf("invalid posting encoding %v", def)
+	}
+	for field, enc := range overrides {
+		if !enc.Valid() {
+			return fmt.Errorf("field %s: invalid posting encoding %v", field, enc)
+		}
+		if _, ok := codec.Field(field); !ok {
+			return fmt.Errorf("FieldPostingEncodings references unknown schema field %q", field)
+		}
+	}
+	return nil
+}
+
 func buildSegmentFromDocsWithCodec(w io.Writer, codec *parser.SchemaCodec, docs []*core.Document, opts BuildSegmentFromDocsOptions) error {
+	if err := validatePostingEncodingOptions(codec, opts.PostingEncoding, opts.FieldPostingEncodings); err != nil {
+		return err
+	}
 	if err := validateUniqueDocIDs(docs); err != nil {
 		return err
 	}
@@ -131,7 +171,17 @@ func writeSegmentFromDocsWithCodec(w io.Writer, codec *parser.SchemaCodec, docs 
 	if err := validateCodecContainers(codec); err != nil {
 		return err
 	}
-	sw := segment.NewInMemorySegmentBuilder(w)
+	if err := validatePostingEncodingOptions(codec, opts.PostingEncoding, opts.FieldPostingEncodings); err != nil {
+		return err
+	}
+	sw, err := segment.NewSegmentBuilder(w, segment.SegmentBuilderOptions{
+		PostingEncoding:       opts.PostingEncoding,
+		FieldPostingEncodings: opts.FieldPostingEncodings,
+	})
+	if err != nil {
+		return err
+	}
+	defer sw.Close()
 	sw.SetDocCount(len(docs))
 
 	// Config fields from the compiled schema (single source of truth).

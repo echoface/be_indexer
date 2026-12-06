@@ -415,17 +415,13 @@ func TestDocIDCollector_Pool(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestSliceIterator_Basic(t *testing.T) {
-	term := NewTerm("age", 25)
 	entries := []EntryID{
 		NewEntryID(NewConjID(1, 0, 0), true),
 		NewEntryID(NewConjID(2, 0, 0), true),
 		NewEntryID(NewConjID(3, 0, 0), true),
 	}
-	it := NewSliceIterator(term, entries)
+	it := NewSliceIterator(entries)
 
-	if it.Term() != term {
-		t.Errorf("Term mismatch")
-	}
 	if it.Current() != entries[0] {
 		t.Errorf("Current should be first entry")
 	}
@@ -443,7 +439,7 @@ func TestSliceIterator_SkipTo(t *testing.T) {
 		NewEntryID(NewConjID(8, 0, 1), true),
 		NewEntryID(NewConjID(13, 0, 1), true),
 	}
-	it := NewSliceIterator(NewTerm("x", 0), entries)
+	it := NewSliceIterator(entries)
 
 	// SkipTo entry[3] (conjID=5)
 	target := entries[3]
@@ -468,7 +464,7 @@ func TestSliceIterator_SkipTo(t *testing.T) {
 }
 
 func TestSliceIterator_Empty(t *testing.T) {
-	it := NewSliceIterator(NewTerm("x", 0), nil)
+	it := NewSliceIterator(nil)
 	if !it.Current().IsEnd() {
 		t.Error("Empty iterator should return EndEntryID from Current()")
 	}
@@ -479,7 +475,7 @@ func TestSliceIterator_SkipToAlreadyAt(t *testing.T) {
 		NewEntryID(NewConjID(5, 0, 0), true),
 		NewEntryID(NewConjID(10, 0, 0), true),
 	}
-	it := NewSliceIterator(NewTerm("x", 0), entries)
+	it := NewSliceIterator(entries)
 
 	// SkipTo current position should stay
 	it.SkipTo(entries[0])
@@ -502,8 +498,8 @@ func TestFieldCursor_Basic(t *testing.T) {
 	entries1 := []EntryID{NewEntryID(NewConjID(10, 0, 1), true)}
 	entries2 := []EntryID{NewEntryID(NewConjID(5, 0, 1), false)}
 
-	it1 := NewSliceIterator(NewTerm("a", 0), entries1)
-	it2 := NewSliceIterator(NewTerm("b", 0), entries2)
+	it1 := NewSliceIterator(entries1)
+	it2 := NewSliceIterator(entries2)
 
 	fc := NewFieldCursor(it1, it2)
 	// After sort, the smaller EntryID should be first (exclude entry = smaller)
@@ -518,7 +514,7 @@ func TestFieldCursor_SkipTo(t *testing.T) {
 	e2 := NewEntryID(NewConjID(5, 0, 1), true)
 	e3 := NewEntryID(NewConjID(7, 0, 1), true)
 
-	it := NewSliceIterator(NewTerm("x", 0), []EntryID{e1, e2, e3})
+	it := NewSliceIterator([]EntryID{e1, e2, e3})
 	fc := NewFieldCursor(it)
 
 	// Skip to middle
@@ -537,11 +533,11 @@ func TestFieldCursor_SkipTo(t *testing.T) {
 func TestFieldCursor_MultipleIterators(t *testing.T) {
 	// Two iterators with overlapping EntryIDs
 	// The FieldCursor's Current() should always return the smallest EntryID
-	a := NewSliceIterator(NewTerm("a", 0), []EntryID{
+	a := NewSliceIterator([]EntryID{
 		NewEntryID(NewConjID(1, 0, 1), true),
 		NewEntryID(NewConjID(5, 0, 1), true),
 	})
-	b := NewSliceIterator(NewTerm("b", 0), []EntryID{
+	b := NewSliceIterator([]EntryID{
 		NewEntryID(NewConjID(3, 0, 1), true),
 		NewEntryID(NewConjID(7, 0, 1), true),
 	})
@@ -586,10 +582,10 @@ func TestFieldCursor_Empty(t *testing.T) {
 }
 
 func TestFieldCursors_Heap(t *testing.T) {
-	fc1 := NewFieldCursor(NewSliceIterator(NewTerm("a", 0), []EntryID{
+	fc1 := NewFieldCursor(NewSliceIterator([]EntryID{
 		NewEntryID(NewConjID(10, 0, 1), true),
 	}))
-	fc2 := NewFieldCursor(NewSliceIterator(NewTerm("b", 0), []EntryID{
+	fc2 := NewFieldCursor(NewSliceIterator([]EntryID{
 		NewEntryID(NewConjID(5, 0, 1), true),
 	}))
 
@@ -820,9 +816,8 @@ func TestNewRetrieveCtx(t *testing.T) {
 	ass := Assignments{"age": 25}
 	ctx := NewRetrieveCtx(ass)
 
-	_ = ctx
-	if ctx.DumpStepInfo {
-		t.Error("DumpStepInfo should default to false")
+	if ctx.MaxSteps != 0 {
+		t.Error("MaxSteps should default to 0")
 	}
 	if ctx.Collector != nil {
 		t.Error("Collector should be nil by default")
@@ -1239,24 +1234,13 @@ func TestConjunction_AddPredicateValues(t *testing.T) {
 }
 
 func TestFieldCursor_DumpInfo(t *testing.T) {
-	it := NewSliceIterator(NewTerm("x", 0), []EntryID{
+	it := NewSliceIterator([]EntryID{
 		NewEntryID(NewConjID(1, 0, 1), true),
 	})
 	fc := NewFieldCursor(it)
 	info := fc.DumpInfo()
 	if len(info) != 1 {
 		t.Errorf("DumpInfo should return 1 entry, got %d", len(info))
-	}
-}
-
-func TestIndexerSettings(t *testing.T) {
-	s := IndexerSettings{
-		FieldConfig: map[FieldName]FieldOption{
-			"age": {Encoder: "number"},
-		},
-	}
-	if len(s.FieldConfig) != 1 {
-		t.Errorf("IndexerSettings should have 1 field config")
 	}
 }
 
@@ -1284,7 +1268,7 @@ func TestSentinelErrors(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestSliceIterator_SkipToEmpty(t *testing.T) {
-	it := NewSliceIterator(NewTerm("x", 0), nil)
+	it := NewSliceIterator(nil)
 	if !it.Current().IsEnd() {
 		t.Error("Empty iterator should return EndEntryID")
 	}
@@ -1300,7 +1284,7 @@ func TestSliceIterator_DuplicateEntries(t *testing.T) {
 		NewEntryID(cj, false),
 		NewEntryID(cj, true),
 	}
-	it := NewSliceIterator(NewTerm("x", 0), entries)
+	it := NewSliceIterator(entries)
 	if it.Current() != entries[0] {
 		t.Error("Should start at first entry")
 	}
@@ -1359,7 +1343,7 @@ func TestNewDocumentFactory(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestFieldCursor_FiltersNilIterators(t *testing.T) {
-	realIter := NewSliceIterator(NewTerm("x", 0), []EntryID{
+	realIter := NewSliceIterator([]EntryID{
 		NewEntryID(NewConjID(1, 0, 0), true),
 	})
 	fc := NewFieldCursor(nil, realIter)
@@ -1436,7 +1420,7 @@ func TestSliceIterator_ReachEnd(t *testing.T) {
 		NewEntryID(NewConjID(1, 0, 1), true),
 		NewEntryID(NewConjID(3, 0, 1), true),
 	}
-	it := NewSliceIterator(NewTerm("x", 0), eids)
+	it := NewSliceIterator(eids)
 
 	if it.ReachEnd() {
 		t.Error("Fresh iterator should not have reached end")
@@ -1448,7 +1432,7 @@ func TestSliceIterator_ReachEnd(t *testing.T) {
 	}
 
 	// Empty iterator
-	empty := NewSliceIterator(NewTerm("e", 0), nil)
+	empty := NewSliceIterator(nil)
 	if !empty.ReachEnd() {
 		t.Error("Empty iterator should report reach end")
 	}
@@ -1456,7 +1440,7 @@ func TestSliceIterator_ReachEnd(t *testing.T) {
 
 func TestFieldCursor_ReachEnd(t *testing.T) {
 	eids := []EntryID{NewEntryID(NewConjID(1, 0, 1), true)}
-	it := NewSliceIterator(NewTerm("x", 0), eids)
+	it := NewSliceIterator(eids)
 	fc := NewFieldCursor(it)
 
 	if fc.ReachEnd() {
@@ -1478,8 +1462,8 @@ func TestFieldCursors_RemoveExhausted(t *testing.T) {
 	eids1 := []EntryID{NewEntryID(NewConjID(1, 0, 1), true)}
 	eids2 := []EntryID{NewEntryID(NewConjID(5, 0, 1), true)}
 
-	fc1 := NewFieldCursor(NewSliceIterator(NewTerm("a", 0), eids1))
-	fc2 := NewFieldCursor(NewSliceIterator(NewTerm("b", 0), eids2))
+	fc1 := NewFieldCursor(NewSliceIterator(eids1))
+	fc2 := NewFieldCursor(NewSliceIterator(eids2))
 
 	fcs := NewFieldCursors(2)
 	fcs.Append(fc1)
@@ -1510,7 +1494,7 @@ func TestFieldCursors_RemoveExhausted(t *testing.T) {
 
 func TestFieldCursors_RemoveExhausted_AllExhausted(t *testing.T) {
 	eids := []EntryID{NewEntryID(NewConjID(1, 0, 1), true)}
-	fc := NewFieldCursor(NewSliceIterator(NewTerm("x", 0), eids))
+	fc := NewFieldCursor(NewSliceIterator(eids))
 	fc.SkipTo(NewEntryID(NewConjID(10, 0, 1), true))
 
 	fcs := NewFieldCursors(1)

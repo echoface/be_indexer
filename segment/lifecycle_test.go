@@ -22,7 +22,7 @@ func TestSegmentBuilderDirectoryOwnership(t *testing.T) {
 		sentinel := filepath.Join(parent, "caller-owned.txt")
 		So(os.WriteFile(sentinel, []byte("keep"), 0o600), ShouldBeNil)
 		create := func(w io.Writer) *SegmentBuilder {
-			b, err := NewSegmentBuilder(w, SegmentBuilderOptions{MaxDistinctKeysInMemory: 1, TmpDir: parent})
+			b, err := NewSegmentBuilder(w, SegmentBuilderOptions{MaxBufferBytes: 1, TmpDir: parent})
 			So(err, ShouldBeNil)
 			So(b.AddField("a", core.FieldOption{}), ShouldBeNil)
 			So(b.AddRecord("a", "x", []core.EntryID{mkE(1, 1)}), ShouldBeNil)

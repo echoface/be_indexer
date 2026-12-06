@@ -1,8 +1,11 @@
 package be_indexer
 
 import (
+	"context"
+
 	"github.com/echoface/be_indexer/core"
 	"github.com/echoface/be_indexer/engine"
+	"github.com/echoface/be_indexer/oracle"
 )
 
 type (
@@ -21,6 +24,10 @@ type (
 	QueryOption                = core.QueryOption
 	RetrieveObserver           = core.RetrieveObserver
 	FieldErrorObserver         = core.FieldErrorObserver
+	DocumentExplain            = oracle.DocumentExplain
+	ConjunctionExplain         = oracle.ConjunctionExplain
+	PredicateExplain           = oracle.PredicateExplain
+	PredicateStatus            = oracle.PredicateStatus
 )
 
 const (
@@ -36,6 +43,7 @@ var (
 	ErrUnknownContainer         = core.ErrUnknownContainer
 	ErrNilResultCollector       = core.ErrNilResultCollector
 	ErrDuplicateResultCollector = core.ErrDuplicateResultCollector
+	ErrQueryStepLimitExceeded   = core.ErrQueryStepLimitExceeded
 )
 
 // NewEngine validates the schema and binds immutable segment readers. Close the
@@ -52,6 +60,23 @@ func NewBitmapDocSet(ids ...DocID) *BitmapDocSet { return core.NewBitmapDocSet(i
 
 // NewDocIDCollector creates a reusable bitmap collector. Reset it between queries.
 func NewDocIDCollector() *DocIDCollector { return core.NewDocIDCollector() }
+
+// ExplainDocument evaluates doc against assigns using schema's configured encoders
+// and explains why each conjunction and predicate matched, missed, or was vetoed.
+func ExplainDocument(schema Schema, doc *Document, assigns Assignments) (DocumentExplain, error) {
+	return oracle.ExplainDocument(schema, doc, assigns)
+}
+
+// WithContext attaches cooperative cancellation/timeout to a retrieval call.
+func WithContext(ctx context.Context) QueryOption {
+	return func(rc *RetrieveContext) { rc.Ctx = ctx }
+}
+
+// WithMaxSteps bounds the number of matchConjunctions loop steps before aborting
+// with ErrQueryStepLimitExceeded. Values <= 0 disable the limit.
+func WithMaxSteps(maxSteps int) QueryOption {
+	return func(rc *RetrieveContext) { rc.MaxSteps = maxSteps }
+}
 
 // WithObserver attaches synchronous per-layer retrieval instrumentation.
 func WithObserver(observer RetrieveObserver) QueryOption {

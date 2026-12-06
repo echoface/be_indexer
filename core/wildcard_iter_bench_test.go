@@ -186,7 +186,7 @@ func TestRoaringEntryIter_MatchesSliceIterator(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			sliceIt := NewSliceIterator(WildcardTerm, tc.e)
+			sliceIt := NewSliceIterator(tc.e)
 			bm := roaringFromEntries(tc.e)
 			rbIt := newRoaringEntryIter(bm)
 
@@ -213,7 +213,7 @@ func TestRoaringEntryIter_MatchesSliceIterator(t *testing.T) {
 			if len(tc.e) == 0 {
 				return
 			}
-			sliceIt = NewSliceIterator(WildcardTerm, tc.e)
+			sliceIt = NewSliceIterator(tc.e)
 			rbIt = newRoaringEntryIter(bm)
 			targets := []EntryID{
 				tc.e[0],
@@ -391,7 +391,7 @@ func BenchmarkWildcardSkipTo(b *testing.B) {
 					b.ReportAllocs()
 					var sink EntryID
 					for i := 0; i < b.N; i++ {
-						it := NewSliceIterator(WildcardTerm, fx.entries)
+						it := NewSliceIterator(fx.entries)
 						sink = runSkipToSeq(it, targets)
 					}
 					_ = sink
@@ -420,12 +420,12 @@ func BenchmarkWildcardSkipTo_ReuseIter(b *testing.B) {
 
 		b.Run(fmt.Sprintf("n=%d/seq/slice", n), func(b *testing.B) {
 			b.ReportAllocs()
-			it := NewSliceIterator(WildcardTerm, fx.entries)
+			it := NewSliceIterator(fx.entries)
 			var sink EntryID
 			for i := 0; i < b.N; i++ {
 				// reset by reconstructing — SliceIterator has no Reset;
 				// approximate reuse by re-binding cursor via new struct on same slice.
-				*it = *NewSliceIterator(WildcardTerm, fx.entries)
+				*it = *NewSliceIterator(fx.entries)
 				sink = runSkipToSeq(it, targets)
 			}
 			_ = sink

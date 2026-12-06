@@ -10,11 +10,11 @@ import (
 // load. It does not scan EntryIDs. The iterative walk also rejects cycles and
 // shared/unreachable children without risking a stack overflow on bad input.
 func (ri *RangeIndex) validate() error {
-	checkPosting := func(off uint32) error {
+	checkPosting := func(off uint64) error {
 		if off == 0 {
 			return nil
 		}
-		start := uint64(off - 1)
+		start := off - 1
 		if start%8 != 0 || start > uint64(len(ri.postings)) || uint64(len(ri.postings))-start < postingHeaderSize {
 			return fmt.Errorf("range posting offset out of range or unaligned: %d", start)
 		}

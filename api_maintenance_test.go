@@ -131,3 +131,44 @@ func TestEvaluateIndexMaintenanceMajorByTimeSinceFullBuild(t *testing.T) {
 		convey.So(rec.Reasons[0].Code, convey.ShouldEqual, "major_full_age")
 	})
 }
+
+func TestEvaluateIndexMaintenanceSingleDeleteDoesNotTriggerMajor(t *testing.T) {
+	convey.Convey("大规模 full 中单条删除不应误触发 major 全量重建", t, func() {
+		m := manifest.Manifest{
+			Generation: 2,
+			Full: manifest.FullIndexDescriptor{
+				Generation: 1,
+				Segments:   []manifest.SegmentDescriptor{{SegmentID: 0, Size: 100_000_000, DocCount: 5_000_000}},
+			},
+			Deltas: []manifest.DeltaIndexDescriptor{{
+				Generation:          2,
+				ChangedDocsFile:     "changed_docs.bin",
+				DeletedDocsFile:     "deleted_docs.bin",
+				ChangedDocsChecksum: "sha256:c",
+				DeletedDocsChecksum: "sha256:d",
+				ChangedDocCount:     1,
+				DeletedDocCount:     1,
+			}},
+		}
+		rec := be.EvaluateIndexMaintenance(m, be.IndexMaintenanceOptions{})
+		convey.So(rec.Decision, convey.ShouldEqual, be.IndexMaintenanceDecisionNone)
+		convey.So(rec.Stats.DeletedToChangedRatio, convey.ShouldEqual, 1.0)
+		convey.So(rec.Stats.DeletedDocsRatio, convey.ShouldBeLessThan, 0.001)
+	})
+
+	convey.Convey("空 delta 的零计数 sidecar 仍应识别为精确计数", t, func() {
+		emptySum := manifest.SHA256Checksum(manifest.EncodeDocIDs(nil))
+		m := compactManifest()
+		m.Deltas = append(m.Deltas, manifest.DeltaIndexDescriptor{
+			Generation:          2,
+			ChangedDocsFile:     "changed_docs.bin",
+			DeletedDocsFile:     "deleted_docs.bin",
+			ChangedDocsChecksum: emptySum,
+			DeletedDocsChecksum: emptySum,
+			ChangedDocCount:     0,
+			DeletedDocCount:     0,
+		})
+		s := be.CollectIndexMaintenanceStats(m)
+		convey.So(s.ChangeCountsAvailable, convey.ShouldBeTrue)
+	})
+}

@@ -75,13 +75,13 @@
 本实现保留“布尔 pivot + 安全分数上界”的机制，以独立 `BlockMaxScoreTable` 提供上界。当前 EntryID 的真实顺序为：
 
 ```text
-bits:   63       56 55       48 47             4 3       0
-        +----------+----------+----------------+---------+
-        | K (8)    | index(8) | sign + abs(ID) | flags   |
-        +----------+----------+----------------+---------+
+bits:   63       56 55               12 11       4 3       0
+        +----------+-------------------+----------+---------+
+        | K (8)    | biasedDocID (44)  | index(8) | flags   |
+        +----------+-------------------+----------+---------+
 ```
 
-DocID 在每个 `(K, Conjunction index)` 前缀内重新开始排序，非负 ID 在前，负 ID 按绝对值递增在后。因此“跳过剩余 DocID”通常只能跳到下一前缀，不能直接结束整个查询。
+Segment v6 中 `biasedDocID = uint64(docID + MaxDocID)` 将有符号 `DocID` 保序映射到 44 位无符号整数，并将 `biasedDocID` 置于 `conjIndex` 之上。同一 K 组内 DocID 严格按有符号升序排列、仅遍历一次（不再按 `(K, index)` 重启），且同一文档的所有 Conjunction 相邻，支持 Doc 级整组跳过。`CompositeEngine` 在 Top-K 路径优先执行较小的 Delta 层提前抬高阈值，再扫描 Full 层。
 
 检索执行顺序：
 

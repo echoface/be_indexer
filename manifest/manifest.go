@@ -4,12 +4,13 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+
+	"github.com/echoface/be_indexer/core"
 )
 
 const (
-	// FormatVersionSegmentV5 identifies snapshots whose segments use canonical,
-	// derived schema fingerprints and field names as the sole field identity.
-	FormatVersionSegmentV5 = "segment-v5"
+	// FormatVersionSegmentV6 identifies snapshots using Segment v6 format.
+	FormatVersionSegmentV6 = "segment-v6"
 )
 
 // SegmentDescriptor describes an immutable segment file in an index snapshot.
@@ -49,14 +50,15 @@ type DeltaIndexDescriptor struct {
 // Manifest describes a complete serving snapshot. Loading code must treat all
 // referenced files as one generation and reject mixed-generation views.
 type Manifest struct {
-	ManifestVersion uint32 `json:"manifest_version"`
-	IndexName       string `json:"index_name"`
-	Generation      uint64 `json:"generation"`
-	SchemaHash      string `json:"schema_hash"`
-	FormatVersion   string `json:"format_version"`
-	PostingEncoding string `json:"posting_encoding"`
-	BuilderVersion  string `json:"builder_version,omitempty"`
-	CreatedAtUnix   int64  `json:"created_at_unix,omitempty"`
+	ManifestVersion uint32      `json:"manifest_version"`
+	IndexName       string      `json:"index_name"`
+	Generation      uint64      `json:"generation"`
+	SchemaHash      string      `json:"schema_hash"`
+	Fields          core.Schema `json:"fields,omitempty"`
+	FormatVersion   string      `json:"format_version"`
+	PostingEncoding string      `json:"posting_encoding"`
+	BuilderVersion  string      `json:"builder_version,omitempty"`
+	CreatedAtUnix   int64       `json:"created_at_unix,omitempty"`
 
 	Full   FullIndexDescriptor    `json:"full"`
 	Deltas []DeltaIndexDescriptor `json:"deltas,omitempty"`
@@ -75,6 +77,15 @@ func (m Manifest) Validate() error {
 	}
 	if m.SchemaHash == "" {
 		return fmt.Errorf("schema_hash is required")
+	}
+	if len(m.Fields) > 0 {
+		h, err := core.ComputeSchemaHash(m.Fields)
+		if err != nil {
+			return fmt.Errorf("invalid manifest fields: %w", err)
+		}
+		if h != m.SchemaHash {
+			return fmt.Errorf("manifest schema_hash mismatch: got %s, computed %s", m.SchemaHash, h)
+		}
 	}
 	if m.FormatVersion == "" {
 		return fmt.Errorf("format_version is required")
@@ -135,7 +146,7 @@ func (m Manifest) Validate() error {
 
 // IsSupportedFormatVersion reports whether a manifest format version is loadable.
 func IsSupportedFormatVersion(format string) bool {
-	return format == FormatVersionSegmentV5
+	return format == FormatVersionSegmentV6
 }
 
 func validateFull(f FullIndexDescriptor) error {

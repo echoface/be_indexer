@@ -13,9 +13,7 @@ var nativeLittleEndian = func() bool {
 // mapLittleEndian borrows aligned storage only on little-endian hosts. On big-
 // endian hosts or unaligned input it decodes into an owned slice. Callers must
 // validate count*width against len(raw) before calling this helper.
-// The explicit endian argument also lets tests exercise the portable path on
-// little-endian CI hosts without mutating process-wide state.
-func mapLittleEndian[T ~uint32 | ~uint64](raw []byte, count uint32, littleEndian bool) []T {
+func mapLittleEndian[T ~uint32 | ~uint64 | ~int64](raw []byte, count uint32, littleEndian bool) []T {
 	if count == 0 {
 		return nil
 	}

@@ -272,25 +272,19 @@ func (ac *ACIndex) readOutputs(offset uint32, dst []PostingRef) []PostingRef {
 }
 
 // MatchQuery implements IndexReader by performing AC matching against the
-// query text and returning posting cursors into the posting block.
-func (ac *ACIndex) MatchQuery(ctx BlockContext, field core.FieldName, query interface{}) ([]core.PostingIterator, error) {
-	text, ok := query.(string)
-	if !ok {
-		return nil, fmt.Errorf("ac container expects string query, got %T", query)
+// query text and emitting pooled posting cursors into ctx.Sink.
+func (ac *ACIndex) MatchQuery(ctx *BlockContext, field core.FieldName, query core.QueryKey) error {
+	if query.Kind != core.QueryKeyString {
+		return fmt.Errorf("ac container expects string query, got %T", query.Value())
 	}
-	refs := ac.MatchPostingRefsInto(text, make([]PostingRef, 0, 16))
-	if len(refs) == 0 {
-		return nil, nil
-	}
-	iters := make([]core.PostingIterator, 0, len(refs))
+	var stackRefs [16]PostingRef
+	refs := ac.MatchPostingRefsInto(query.Str, stackRefs[:0])
 	for _, ref := range refs {
-		pl, err := NewPostingListAt(ctx.PostingBlock, ref)
-		if err != nil {
-			return nil, fmt.Errorf("field %s: %w", field, err)
+		if err := ctx.EmitPostingRef(ref); err != nil {
+			return fmt.Errorf("field %s: %w", field, err)
 		}
-		iters = append(iters, pl.NewPostingCursor(core.NewTerm(field, text)))
 	}
-	return iters, nil
+	return nil
 }
 
 func init() {

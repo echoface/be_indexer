@@ -72,7 +72,9 @@ func TestContainerRoundTrip(t *testing.T) {
 			cr, err := fst.NewFSTReader(blob)
 			convey.So(err, convey.ShouldBeNil)
 
-			iters, err := cr.MatchQuery(segment.BlockContext{PostingBlock: pl}, "field", "hello")
+			var sink segment.CursorSink
+			err = cr.MatchQuery(&segment.BlockContext{PostingBlock: pl, Sink: &sink}, "field", core.StringQueryKey("hello"))
+			iters := sink.Iters
 			convey.So(err, convey.ShouldBeNil)
 			convey.So(len(iters), convey.ShouldEqual, 1)
 			convey.So(iters[0].Current(), convey.ShouldEqual, eid)
@@ -101,20 +103,26 @@ func TestContainerRoundTrip(t *testing.T) {
 			cr, err := fst.NewFSTReader(blob)
 			convey.So(err, convey.ShouldBeNil)
 
+			match := func(pl []byte, field core.FieldName, q core.QueryKey) ([]core.PostingIterator, error) {
+				var sink segment.CursorSink
+				err := cr.MatchQuery(&segment.BlockContext{PostingBlock: pl, Sink: &sink}, field, q)
+				return sink.Iters, err
+			}
+
 			convey.Convey("hit alpha", func() {
-				iters, err := cr.MatchQuery(segment.BlockContext{PostingBlock: postingBlock}, "f", "alpha")
+				iters, err := match(postingBlock, "f", core.StringQueryKey("alpha"))
 				convey.So(err, convey.ShouldBeNil)
 				convey.So(len(iters), convey.ShouldEqual, 1)
 				convey.So(iters[0].Current(), convey.ShouldEqual, eidA)
 			})
 			convey.Convey("hit gamma", func() {
-				iters, err := cr.MatchQuery(segment.BlockContext{PostingBlock: postingBlock}, "f", "gamma")
+				iters, err := match(postingBlock, "f", core.StringQueryKey("gamma"))
 				convey.So(err, convey.ShouldBeNil)
 				convey.So(len(iters), convey.ShouldEqual, 1)
 				convey.So(iters[0].Current(), convey.ShouldEqual, eidC)
 			})
 			convey.Convey("miss", func() {
-				iters, err := cr.MatchQuery(segment.BlockContext{PostingBlock: postingBlock}, "f", "delta")
+				iters, err := match(postingBlock, "f", core.StringQueryKey("delta"))
 				convey.So(err, convey.ShouldBeNil)
 				convey.So(len(iters), convey.ShouldEqual, 0)
 			})
@@ -140,14 +148,20 @@ func TestContainerRoundTrip(t *testing.T) {
 			convey.So(err, convey.ShouldBeNil)
 
 			usePosting := make([]byte, len(terms)*16)
-			for _, term := range terms {
-				iters, err := cr.MatchQuery(segment.BlockContext{PostingBlock: usePosting}, "f", term)
-				convey.So(err, convey.ShouldBeNil)
-				convey.So(len(iters), convey.ShouldEqual, 1)
+			for i := range terms {
+				eid := core.NewEntryID(core.NewConjID(core.DocID(i+1), 0, 1), true)
+				copy(usePosting[i*16:], mustWritePL(t, core.Entries{eid}))
 			}
-			iters, err := cr.MatchQuery(segment.BlockContext{PostingBlock: usePosting}, "f", "com.example.app")
+			for _, term := range terms {
+				var sink segment.CursorSink
+				err := cr.MatchQuery(&segment.BlockContext{PostingBlock: usePosting, Sink: &sink}, "f", core.StringQueryKey(term))
+				convey.So(err, convey.ShouldBeNil)
+				convey.So(len(sink.Iters), convey.ShouldEqual, 1)
+			}
+			var missSink segment.CursorSink
+			err = cr.MatchQuery(&segment.BlockContext{PostingBlock: usePosting, Sink: &missSink}, "f", core.StringQueryKey("com.example.app"))
 			convey.So(err, convey.ShouldBeNil)
-			convey.So(len(iters), convey.ShouldEqual, 0) // exact match only, not prefix
+			convey.So(len(missSink.Iters), convey.ShouldEqual, 0) // exact match only, not prefix
 		})
 
 		convey.Convey("term not found returns empty", func() {
@@ -156,7 +170,9 @@ func TestContainerRoundTrip(t *testing.T) {
 			blob, _ := buildFST(cb)
 			cr, _ := fst.NewFSTReader(blob)
 
-			iters, err := cr.MatchQuery(segment.BlockContext{}, "f", "notfound")
+			var sink segment.CursorSink
+			err := cr.MatchQuery(&segment.BlockContext{Sink: &sink}, "f", core.StringQueryKey("notfound"))
+			iters := sink.Iters
 			convey.So(err, convey.ShouldBeNil)
 			convey.So(len(iters), convey.ShouldEqual, 0)
 		})
@@ -167,7 +183,8 @@ func TestContainerRoundTrip(t *testing.T) {
 			blob, _ := buildFST(cb)
 			cr, _ := fst.NewFSTReader(blob)
 
-			_, err := cr.MatchQuery(segment.BlockContext{}, "f", 42)
+			var sink segment.CursorSink
+			err := cr.MatchQuery(&segment.BlockContext{Sink: &sink}, "f", core.Int64QueryKey(42))
 			convey.So(err, convey.ShouldNotBeNil)
 		})
 
@@ -181,7 +198,9 @@ func TestContainerRoundTrip(t *testing.T) {
 		convey.Convey("empty blob reader answers empty", func() {
 			cr, err := fst.NewFSTReader(nil)
 			convey.So(err, convey.ShouldBeNil)
-			iters, err := cr.MatchQuery(segment.BlockContext{}, "f", "anything")
+			var sink segment.CursorSink
+			err = cr.MatchQuery(&segment.BlockContext{Sink: &sink}, "f", core.StringQueryKey("anything"))
+			iters := sink.Iters
 			convey.So(err, convey.ShouldBeNil)
 			convey.So(len(iters), convey.ShouldEqual, 0)
 		})
@@ -198,6 +217,8 @@ func TestContainerRoundTrip(t *testing.T) {
 			cb := fst.NewFSTBuilder(segment.BuilderEnv{})
 			for i := 0; i < size; i++ {
 				term := fmt.Sprintf("term_%06d", i)
+				eid := core.NewEntryID(core.NewConjID(core.DocID(i+1), 0, 1), true)
+				copy(usePosting[i*perEntry:], mustWritePL(t, core.Entries{eid}))
 				cb.AddPosting(term, segment.PostingRef{Offset: uint64(i * perEntry), Count: 1})
 			}
 			blob, err := buildFST(cb)
@@ -209,14 +230,16 @@ func TestContainerRoundTrip(t *testing.T) {
 
 			for i := 0; i < size; i++ {
 				term := fmt.Sprintf("term_%06d", i)
-				iters, err := cr.MatchQuery(segment.BlockContext{PostingBlock: usePosting}, "f", term)
+				var sink segment.CursorSink
+				err := cr.MatchQuery(&segment.BlockContext{PostingBlock: usePosting, Sink: &sink}, "f", core.StringQueryKey(term))
 				convey.So(err, convey.ShouldBeNil)
-				convey.So(len(iters), convey.ShouldEqual, 1)
+				convey.So(len(sink.Iters), convey.ShouldEqual, 1)
 			}
 
-			iters, err := cr.MatchQuery(segment.BlockContext{PostingBlock: usePosting}, "f", "not_a_term")
+			var missSink segment.CursorSink
+			err = cr.MatchQuery(&segment.BlockContext{PostingBlock: usePosting, Sink: &missSink}, "f", core.StringQueryKey("not_a_term"))
 			convey.So(err, convey.ShouldBeNil)
-			convey.So(len(iters), convey.ShouldEqual, 0)
+			convey.So(len(missSink.Iters), convey.ShouldEqual, 0)
 		})
 	})
 }
@@ -276,7 +299,7 @@ func TestExtensionEndToEnd(t *testing.T) {
 		})
 
 		convey.Convey("container block exists and answers directly", func() {
-			iters, err := reader.IndexQuery("city", fst.IndexName, "bj")
+			iters, err := reader.IndexQuery("city", fst.IndexName, core.StringQueryKey("bj"))
 			convey.So(err, convey.ShouldBeNil)
 			convey.So(len(iters), convey.ShouldEqual, 1)
 		})
@@ -425,15 +448,17 @@ func TestQueryMissZeroAlloc(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reader: %v", err)
 	}
-	ctx := segment.BlockContext{}
+	var sink segment.CursorSink
+	ctx := segment.BlockContext{Sink: &sink}
 
 	// Warm the pool so the first New() allocation is not counted.
-	if _, err := cr.MatchQuery(ctx, "field", "nope"); err != nil {
+	if err := cr.MatchQuery(&ctx, "field", core.StringQueryKey("nope")); err != nil {
 		t.Fatalf("warmup: %v", err)
 	}
 
 	missAllocs := testing.AllocsPerRun(200, func() {
-		_, _ = cr.MatchQuery(ctx, "field", "nope")
+		sink.ResetQuery(1)
+		_ = cr.MatchQuery(&ctx, "field", core.StringQueryKey("nope"))
 	})
 	if missAllocs != 0 {
 		t.Fatalf("miss query should be zero-alloc, got %f (Reader pool or stringToBytes regressed?)", missAllocs)
@@ -461,22 +486,24 @@ func TestConcurrentMatchQuery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reader: %v", err)
 	}
-	ctx := segment.BlockContext{PostingBlock: pl}
 
 	const goroutines = 16
 	done := make(chan error, goroutines)
 	for g := 0; g < goroutines; g++ {
 		go func(seed int) {
 			r := rand.New(rand.NewSource(int64(seed)))
+			var sink segment.CursorSink
+			localCtx := segment.BlockContext{PostingBlock: pl, Sink: &sink}
 			for i := 0; i < 2000; i++ {
 				idx := r.Intn(size)
-				iters, err := cr.MatchQuery(ctx, "f", fmt.Sprintf("term_%06d", idx))
+				sink.ResetQuery(2)
+				err := cr.MatchQuery(&localCtx, "f", core.StringQueryKey(fmt.Sprintf("term_%06d", idx)))
 				if err != nil {
 					done <- err
 					return
 				}
-				if len(iters) != 1 {
-					done <- fmt.Errorf("term_%06d: expected 1 iter, got %d", idx, len(iters))
+				if len(sink.Iters) != 1 {
+					done <- fmt.Errorf("term_%06d: expected 1 iter, got %d", idx, len(sink.Iters))
 					return
 				}
 			}
@@ -528,15 +555,19 @@ func BenchmarkFST_Find(b *testing.B) {
 				b.ResetTimer()
 				b.ReportAllocs()
 
+				var sink segment.CursorSink
+				bctx := segment.BlockContext{PostingBlock: usePosting, Sink: &sink}
 				switch sc.mode {
 				case 0:
 					term := keys[size/2]
 					for i := 0; i < b.N; i++ {
-						_, _ = cr.MatchQuery(segment.BlockContext{PostingBlock: usePosting}, "f", term)
+						sink.ResetQuery(1)
+						_ = cr.MatchQuery(&bctx, "f", core.StringQueryKey(term))
 					}
 				case 1:
 					for i := 0; i < b.N; i++ {
-						_, _ = cr.MatchQuery(segment.BlockContext{PostingBlock: usePosting}, "f", "zzzz_nonexistent")
+						sink.ResetQuery(1)
+						_ = cr.MatchQuery(&bctx, "f", core.StringQueryKey("zzzz_nonexistent"))
 					}
 				case 2:
 					idx := make([]string, b.N)
@@ -549,7 +580,8 @@ func BenchmarkFST_Find(b *testing.B) {
 					}
 					b.ResetTimer()
 					for i := 0; i < b.N; i++ {
-						_, _ = cr.MatchQuery(segment.BlockContext{PostingBlock: usePosting}, "f", idx[i])
+						sink.ResetQuery(1)
+						_ = cr.MatchQuery(&bctx, "f", core.StringQueryKey(idx[i]))
 					}
 				}
 			})

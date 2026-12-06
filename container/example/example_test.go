@@ -60,21 +60,27 @@ func TestContainerRoundTrip(t *testing.T) {
 		cr, err := example.NewPrefixReader(blob)
 		convey.So(err, convey.ShouldBeNil)
 
+		match := func(pl []byte, field core.FieldName, q core.QueryKey) ([]core.PostingIterator, error) {
+			var sink segment.CursorSink
+			err := cr.MatchQuery(&segment.BlockContext{PostingBlock: pl, Sink: &sink}, field, q)
+			return sink.Iters, err
+		}
+
 		convey.Convey("prefix hit returns the matching posting", func() {
-			iters, err := cr.MatchQuery(segment.BlockContext{PostingBlock: postingBlock}, "path", "/api/v1/users")
+			iters, err := match(postingBlock, "path", core.StringQueryKey("/api/v1/users"))
 			convey.So(err, convey.ShouldBeNil)
 			convey.So(len(iters), convey.ShouldEqual, 1)
 			convey.So(iters[0].Current(), convey.ShouldEqual, eidA)
 		})
 
 		convey.Convey("no prefix match returns nothing", func() {
-			iters, err := cr.MatchQuery(segment.BlockContext{PostingBlock: postingBlock}, "path", "/other")
+			iters, err := match(postingBlock, "path", core.StringQueryKey("/other"))
 			convey.So(err, convey.ShouldBeNil)
 			convey.So(len(iters), convey.ShouldEqual, 0)
 		})
 
 		convey.Convey("non-string query is an error", func() {
-			_, err := cr.MatchQuery(segment.BlockContext{PostingBlock: postingBlock}, "path", 42)
+			_, err := match(postingBlock, "path", core.Int64QueryKey(42))
 			convey.So(err, convey.ShouldNotBeNil)
 		})
 
@@ -136,7 +142,7 @@ func TestExtensionEndToEnd(t *testing.T) {
 
 	convey.Convey("extension e2e", t, func() {
 		convey.Convey("container block exists and answers directly", func() {
-			iters, err := reader.IndexQuery("path", example.IndexName, "/api/v1")
+			iters, err := reader.IndexQuery("path", example.IndexName, core.StringQueryKey("/api/v1"))
 			convey.So(err, convey.ShouldBeNil)
 			convey.So(len(iters), convey.ShouldEqual, 1)
 		})

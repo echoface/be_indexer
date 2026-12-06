@@ -158,16 +158,18 @@ func (c *TopKCollector) NextCandidate(entry EntryID) EntryID {
 		return c.bounds.NextCompetitive(entry, threshold, c.missing)
 	}
 	id := entry.ConjID().DocID()
+	kGroup := entry.ConjID().IncludeCount()
 	score, ok := c.scores.Score(id)
 	if !ok || math.IsNaN(score) {
 		if c.missing == MissingScoreSkip {
-			return NewEntryID(entry.ConjID(), true) + 1
+			// Segment v6 groups all conjunctions of id contiguously within kGroup.
+			return DocNextEntryID(kGroup, id)
 		}
 		score = 0
 	}
 	if c.members.contains(id) || !less(threshold, ScoredDoc{DocID: id, Score: score}) {
-		// Skip this Conjunction only: DocID order restarts at each (K,index).
-		return NewEntryID(entry.ConjID(), true) + 1
+		// Skip every remaining conjunction of id within this K-group.
+		return DocNextEntryID(kGroup, id)
 	}
 	return entry
 }

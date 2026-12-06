@@ -101,7 +101,8 @@ func (bw *segmentBlockWriter) alignTo8() error {
 	if pad == 0 {
 		return nil
 	}
-	return bw.writeBytes(make([]byte, pad))
+	var zero [8]byte
+	return bw.writeBytes(zero[:pad])
 }
 
 func (bw *segmentBlockWriter) beginChecksum() {

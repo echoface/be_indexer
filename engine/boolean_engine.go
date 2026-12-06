@@ -9,9 +9,10 @@ import (
 	"github.com/echoface/be_indexer/segment"
 )
 
-// BooleanEngine is a read-only index engine backed by mmap'd segments.
+// BooleanEngine is a read-only index engine backed by mmap'd Segment v6 readers.
 // It is safe for concurrent use across goroutines.
 type BooleanEngine struct {
+	codec    *parser.SchemaCodec
 	fields   map[core.FieldName]*runtimeField
 	segments []*segment.SegmentReader
 	liveDocs *core.DocVisibilityMask
@@ -19,17 +20,16 @@ type BooleanEngine struct {
 }
 
 // runtimeField binds a compiled predicate encoder to the immutable field view
-// of every segment. The binding is created once with the engine and reused by
-// all concurrent queries.
+// of every segment that contains this field. Under additive schema evolution,
+// older segments lacking a newly added field are omitted from indexes.
 type runtimeField struct {
 	codec   parser.FieldCodec
 	indexes []*segment.ResolvedField
 }
 
-// NewBooleanEngine compiles the schema and creates an engine from pre-built v5
-// segments. It fails fast on invalid field metadata
-// (unknown container, schema mismatch, missing tokenizer) so a misconfigured
-// schema is rejected at construction time rather than on the first query.
+// NewBooleanEngine compiles the schema and creates an engine from pre-built v6
+// segments. Runtime schema must be compatible with (equal to or a superset of)
+// every segment's schema with identical (IndexType, Encoder) on shared fields.
 func NewBooleanEngine(
 	schema core.Schema,
 	segments []*segment.SegmentReader,
@@ -38,11 +38,6 @@ func NewBooleanEngine(
 	if err != nil {
 		return nil, err
 	}
-	// Validate that every field's IndexType resolves to a registered container.
-	// parser.NewSchemaCodec already validated encoders; this additionally rejects
-	// an unknown/unregistered IndexType (e.g. a missing side-effect import) at
-	// construction time instead of silently falling back to the default container
-	// during retrieval.
 	fields := make([]core.SchemaField, 0, len(codec.Fields()))
 	for _, fc := range codec.Fields() {
 		fields = append(fields, core.SchemaField{Field: fc.Field, Option: fc.Option})
@@ -54,8 +49,8 @@ func NewBooleanEngine(
 		if seg == nil {
 			return nil, fmt.Errorf("segment[%d] is nil", i)
 		}
-		if seg.SchemaHash() != codec.SchemaHash() {
-			return nil, fmt.Errorf("segment[%d] schema hash mismatch: got %s, want %s", i, seg.SchemaHash(), codec.SchemaHash())
+		if err := core.ValidateSchemaCompatible(seg.Schema(), schema); err != nil {
+			return nil, fmt.Errorf("segment[%d] %w", i, err)
 		}
 	}
 	runtimeFields := make(map[core.FieldName]*runtimeField, len(fields))
@@ -64,16 +59,15 @@ func NewBooleanEngine(
 			codec:   fc,
 			indexes: make([]*segment.ResolvedField, 0, len(segments)),
 		}
-		for i, seg := range segments {
-			index, ok := seg.ResolveField(fc.Field)
-			if !ok {
-				return nil, fmt.Errorf("segment[%d] missing field %s", i, fc.Field)
+		for _, seg := range segments {
+			if index, ok := seg.ResolveField(fc.Field); ok {
+				runtime.indexes = append(runtime.indexes, index)
 			}
-			runtime.indexes = append(runtime.indexes, index)
 		}
 		runtimeFields[fc.Field] = runtime
 	}
 	return &BooleanEngine{
+		codec:    codec,
 		fields:   runtimeFields,
 		segments: segments,
 	}, nil
@@ -109,8 +103,6 @@ func (e *BooleanEngine) Retrieve(
 	if err := e.RetrieveWithCollector(queries, collector, opts...); err != nil {
 		return nil, err
 	}
-	// Clone out of the pooled collector so the result is safe to keep after
-	// the collector is recycled.
 	return collector.Bitmap().Clone(), nil
 }
 
@@ -128,85 +120,90 @@ func (e *BooleanEngine) RetrieveWithCollector(
 	}
 	ctx.Collector = prepareCollector(collector)
 
-	if ctx.Observer != nil {
-		ctx.Observer.OnRetrieveStart(&ctx)
-	}
-	defer func() {
-		if ctx.Observer != nil {
-			ctx.Observer.OnRetrieveEnd(&ctx)
-		}
-	}()
-
 	scratch := pickScratch()
 	defer scratch.release()
 
-	// Encode every assignment once. All K values share the same query encoding;
-	// matchConjunctions reads K from the resulting EntryIDs.
-	encoded, err := e.encodeQueries(&ctx, queries, scratch)
+	encoded, err := encodeAssignmentsWithFields(&ctx, e.fields, queries, scratch)
 	if err != nil {
 		return err
 	}
+	return e.retrieveEncoded(&ctx, encoded, scratch)
+}
 
-	fCursors, err := e.initCursors(&ctx, encoded, scratch)
+// retrieveEncoded runs retrieval using already-encoded query values. CompositeEngine
+// encodes Assignments once and invokes this across Full and Delta layers.
+func (e *BooleanEngine) retrieveEncoded(
+	ctx *core.RetrieveContext, encoded []encodedField, scratch *retrieveScratch,
+) error {
+	if ctx.Ctx != nil {
+		if err := ctx.Ctx.Err(); err != nil {
+			return err
+		}
+	}
+	if ctx.Observer != nil {
+		ctx.Observer.OnRetrieveStart(ctx)
+		defer ctx.Observer.OnRetrieveEnd(ctx)
+	}
+
+	fCursors, err := e.initCursors(ctx, encoded, scratch)
 	if err != nil {
 		return err
 	}
 	if fCursors.Len() == 0 {
 		return nil
 	}
-	e.matchConjunctions(&ctx, fCursors)
-	return nil
+	return e.matchConjunctions(ctx, fCursors)
 }
 
-// encodedField pairs a query field with its precomputed physical lookup keys so
-// the per-K cursor initialization can reuse them without re-encoding.
+// encodedField pairs a query field with its precomputed physical lookup keys.
 type encodedField struct {
 	field   core.FieldName
 	runtime *runtimeField
 	queries []parser.EncodedQuery
 }
 
-// encodeQueries translates all assignments into physical lookup keys once.
-// The schema is already validated at construction time. A per-field encoding
-// error (e.g. a value that does not fit the field type) is reported to the
-// context: in strict mode it aborts and returns the error; in lenient mode
-// (default) the field is skipped and, if the observer implements
-// FieldErrorObserver, surfaced via OnFieldError so it is distinguishable from a
-// genuine no-match.
-func (e *BooleanEngine) encodeQueries(
-	ctx *core.RetrieveContext, queries core.Assignments, scratch *retrieveScratch,
+// encodeAssignmentsWithFields translates assignments into physical lookup keys once.
+func encodeAssignmentsWithFields(
+	ctx *core.RetrieveContext,
+	fields map[core.FieldName]*runtimeField,
+	queries core.Assignments,
+	scratch *retrieveScratch,
 ) ([]encodedField, error) {
 	encoded := scratch.getEncoded(len(queries))
 	for field, values := range queries {
-		runtime, ok := e.fields[field]
+		runtime, ok := fields[field]
 		if !ok {
 			continue
 		}
-		encodedQueries, err := runtime.codec.Encoder.EncodeAssignment(values)
+		start := len(scratch.queries)
+		var err error
+		if appender, ok := runtime.codec.Encoder.(parser.AssignmentAppender); ok {
+			scratch.queries, err = appender.AppendAssignment(values, scratch.queries)
+		} else {
+			var eqs []parser.EncodedQuery
+			eqs, err = runtime.codec.Encoder.EncodeAssignment(values)
+			if err == nil && len(eqs) > 0 {
+				scratch.queries = append(scratch.queries, eqs...)
+			}
+		}
 		if err != nil {
+			scratch.queries = scratch.queries[:start]
 			if ctx.StrictQuery {
 				return nil, fmt.Errorf("field %s query encode: %w", field, err)
 			}
 			reportFieldError(ctx.Observer, field, err)
 			continue
 		}
-		if len(encodedQueries) == 0 {
+		if len(scratch.queries) == start {
 			continue
 		}
-		// Copy into the scratch-owned backing array so the encoder's per-call
-		// allocation is not retained; geo fields emit >1 query per assignment.
-		if cap(encodedQueries) > 0 {
-			scratch.queries = append(scratch.queries, encodedQueries...)
-			n := len(encodedQueries)
-			view := scratch.queries[len(scratch.queries)-n : len(scratch.queries) : len(scratch.queries)]
-			encoded = append(encoded, encodedField{field: field, runtime: runtime, queries: view})
-		}
+		view := scratch.queries[start:len(scratch.queries):len(scratch.queries)]
+		encoded = append(encoded, encodedField{field: field, runtime: runtime, queries: view})
 	}
+	scratch.encoded = encoded
 	return encoded, nil
 }
 
-// reportFieldError notifies the observer of a skipped per-field error when it
-// opts into FieldErrorObserver. It is a no-op otherwise.
 func reportFieldError(obs core.RetrieveObserver, field core.FieldName, err error) {
 	if obs == nil {
 		return
@@ -218,18 +215,36 @@ func reportFieldError(obs core.RetrieveObserver, field core.FieldName, err error
 
 // matchConjunctions evaluates AND clauses by matching Include entries from K
 // distinct fields and rejecting candidates with matching Exclude entries.
-// EntryID stores K in its high bits, so sorting by EntryID groups same-K
-// entries naturally. K is read dynamically from each EntryID via conjID.IncludeCount().
-// Exhausted cursors are removed to shrink the working set over time.
-func (e *BooleanEngine) matchConjunctions(ctx *core.RetrieveContext, fieldCursors *core.FieldCursors) {
+//
+// In Segment v6, EntryID = [K(8) | biasedDocID(44) | index(8) | flags(4)]:
+//   - All conjunctions of a DocID within a K-group sit contiguously in
+//     [DocStartEntryID(K, docID), DocNextEntryID(K, docID)).
+//   - Hidden documents (liveDocs) and already-matched documents (when obs == nil)
+//     skip directly to DocNextEntryID(K, docID) in a single pass.
+//   - Exclude hits skip only the vetoed conjunction via AdvanceAllBelow (single Sort).
+//   - Context cancellation is checked every 256 iterations; MaxSteps enforces hard bounds.
+func (e *BooleanEngine) matchConjunctions(ctx *core.RetrieveContext, fieldCursors *core.FieldCursors) error {
 	fieldCursors.Sort()
 	obs := ctx.Observer
+	goCtx := ctx.Ctx
+	maxSteps := ctx.MaxSteps
 	competitive, _ := ctx.Collector.(core.CompetitiveCollector)
 	if ctx.DisableScorePruning {
 		competitive = nil
 	}
 
+	steps := 0
 	for fieldCursors.Len() > 0 {
+		if maxSteps > 0 && steps >= maxSteps {
+			return core.ErrQueryStepLimitExceeded
+		}
+		if goCtx != nil && (steps&0xFF) == 0 {
+			if err := goCtx.Err(); err != nil {
+				return err
+			}
+		}
+		steps++
+
 		eid := fieldCursors.Peek()
 		conjID := eid.ConjID()
 		stepK := conjID.IncludeCount()
@@ -247,103 +262,106 @@ func (e *BooleanEngine) matchConjunctions(ctx *core.RetrieveContext, fieldCursor
 		nextID := core.NewEntryID(endConjID, false)
 
 		if competitive != nil {
-			// Before this Boolean pivot there are fewer than K field heads;
-			// K never decreases in EntryID order, so that interval cannot match.
-			// Apply score bounds at the pivot, not the smallest head: otherwise
-			// per-document score skips can destroy a selective Boolean long jump.
 			target := competitive.NextCandidate(nextID)
 			if target > nextID {
-				// Together the Boolean and score bounds cover [eid,target).
-				// Advance all fields, including exclude and wildcard cursors.
-				fieldCursors.AdvanceFirst(fieldCursors.Len(), target)
+				fieldCursors.AdvanceAllBelow(target)
 				fieldCursors.RemoveExhausted()
 				continue
 			}
 		}
 
 		if conjID == endConjID {
-			// Advance past the current conjunction by computing nextID = (conjID << 4 | 1) + 1.
-			// The +1 pushes past the last EntryID for this ConjID (Include bit set to 1),
-			// so that subsequent SkipTo calls skip all entries belonging to this conjunction.
-			nextID = core.NewEntryID(endEID.ConjID(), true) + 1
-
+			docID := conjID.DocID()
 			if eid.IsInclude() {
-				if e.liveDocs == nil || e.liveDocs.IsVisible(conjID.DocID()) {
-					if obs != nil {
-						obs.OnConjunctionMatch(conjID.DocID(), conjID)
-					}
-					if ctx.Collector.Add(conjID.DocID()) == core.CollectStop {
-						return
-					}
+				if e.liveDocs != nil && !e.liveDocs.IsVisible(docID) {
+					// Doc-level skip: skip all remaining conjunctions of this hidden doc in stepK.
+					fieldCursors.AdvanceAllBelow(core.DocNextEntryID(stepK, docID))
+					fieldCursors.RemoveExhausted()
+					continue
 				}
-			} else {
-				// Exclude hit: skip ALL remaining cursors past this Conjunction.
-				// Without this optimization, cursors beyond needMatchCnt would
-				// still point to entries for this ConjID, causing false matches.
 				if obs != nil {
-					obs.OnExcludeSkip(conjID.DocID())
+					obs.OnConjunctionMatch(docID, conjID)
 				}
-				fieldCursors.ShortCircuitAfter(needMatchCnt, nextID)
+				if ctx.Collector.Add(docID) == core.CollectStop {
+					return nil
+				}
+				if obs == nil {
+					// Doc-level skip: docID already collected; skip remaining conjunctions in stepK.
+					fieldCursors.AdvanceAllBelow(core.DocNextEntryID(stepK, docID))
+					fieldCursors.RemoveExhausted()
+					continue
+				}
+				nextID = core.NewEntryID(conjID, true) + 1
+			} else {
+				// Exclude hit: veto ONLY this conjunction (other conjunctions of docID may still match).
+				if obs != nil {
+					obs.OnExcludeSkip(docID)
+				}
+				nextID = core.NewEntryID(conjID, true) + 1
+				fieldCursors.AdvanceAllBelow(nextID)
+				fieldCursors.RemoveExhausted()
+				continue
 			}
 		}
 
 		fieldCursors.AdvanceFirst(needMatchCnt, nextID)
 		fieldCursors.RemoveExhausted()
 	}
+	return nil
 }
 
-// initCursors builds FieldCursors for ALL K values in a single pass.
-// It collects posting iterators from every segment; both field postings and
-// per-segment wildcards are wrapped in FieldCursors whose internal heap
-// performs lazy K-way merge at query time — no load-time wildcard merge needed.
-//
-// A container lookup error is handled per ctx.StrictQuery: strict aborts and
-// returns the error; lenient skips the offending (segment, value) lookup and,
-// when the observer implements FieldErrorObserver, surfaces it via OnFieldError.
+// initCursors builds FieldCursors for all K values in a single pass, using
+// scratch.sink to pool FlatPostingCursor backing slots with zero per-hit heap allocs.
 func (e *BooleanEngine) initCursors(
 	ctx *core.RetrieveContext, encoded []encodedField, scratch *retrieveScratch,
 ) (*core.FieldCursors, error) {
 	obs := ctx.Observer
 	fCursors := scratch.getCursors(len(encoded) + 1)
+	scratch.sink.ResetQuery(len(e.segments) + len(encoded)*2)
+	scratch.blockCtx.Sink = &scratch.sink
 
-	wildcardIters := scratch.getWildcards(len(e.segments))
+	// Wildcards (K=0): emit straight into pooled sink.flats (zero SliceIterator alloc).
+	scratch.sink.ResetField(len(e.segments))
 	for _, seg := range e.segments {
-		wc := seg.Wildcards()
-		if len(wc) > 0 {
-			wildcardIters = append(wildcardIters, core.NewSliceIterator(core.WildcardTerm, wc))
+		if wc := seg.Wildcards(); len(wc) > 0 {
+			scratch.sink.AddEntries(wc)
 		}
 	}
-	if len(wildcardIters) > 0 {
-		fCursors.AppendCursor(wildcardIters...)
+	if len(scratch.sink.Iters) > 0 {
+		fCursors.AppendCursor(scratch.sink.Iters...)
 	}
 
 	fieldCount := 0
 	for _, ef := range encoded {
-		field := ef.field
+		// Resolve field handles on THIS engine (supports shared encoded slice from CompositeEngine).
+		runtime := ef.runtime
+		if runtime == nil {
+			var ok bool
+			runtime, ok = e.fields[ef.field]
+			if !ok {
+				continue
+			}
+		}
+		if len(runtime.indexes) == 0 {
+			continue
+		}
+		containerName := runtime.codec.Option.IndexType
 
-		// The field's encoder and per-segment physical handles were resolved at
-		// engine construction, so the hot path does not repeat field map lookups.
-		containerName := ef.runtime.codec.Option.IndexType
-
-		iterators := scratch.getIters(len(ef.runtime.indexes) * len(ef.queries))
-		for _, index := range ef.runtime.indexes {
+		scratch.sink.ResetField(len(runtime.indexes) * len(ef.queries))
+		for _, index := range runtime.indexes {
 			for _, q := range ef.queries {
-				iters, err := index.MatchQuery(containerName, q.Value)
-				if err != nil {
+				if err := index.MatchQueryInto(&scratch.blockCtx, containerName, q); err != nil {
 					if ctx.StrictQuery {
-						return nil, fmt.Errorf("field %s index query: %w", field, err)
+						return nil, fmt.Errorf("field %s index query: %w", ef.field, err)
 					}
-					reportFieldError(obs, field, err)
+					reportFieldError(obs, ef.field, err)
 					continue
-				}
-				if len(iters) > 0 {
-					iterators = append(iterators, iters...)
 				}
 			}
 		}
 
-		if len(iterators) > 0 {
-			fCursors.AppendCursor(iterators...)
+		if len(scratch.sink.Iters) > 0 {
+			fCursors.AppendCursor(scratch.sink.Iters...)
 			fieldCount++
 		}
 	}

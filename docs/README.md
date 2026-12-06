@@ -35,6 +35,7 @@
 
 | 文档 | 内容 |
 | :--- | :--- |
+| [Segment v6 RFC](design/segment-v6-rfc.md) | EntryID v6 位布局、零拷贝 FlatDict/RangeIndex v6、增量 Schema 演进与游标热路径 |
 | [Exact Top K 与独立分数 sidecar](design/topk.md) | 全局 Top K 检索、分数快照、剪枝与正确性 |
 
 ## 历史记录

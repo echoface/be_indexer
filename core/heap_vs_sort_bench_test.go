@@ -21,7 +21,7 @@ func benchFreshIters(n int) []PostingIterator {
 		for j := range eids {
 			eids[j] += EntryID(i * 100)
 		}
-		iters[i] = NewSliceIterator(NewTerm("idx", 0), eids)
+		iters[i] = NewSliceIterator(eids)
 	}
 	return iters
 }

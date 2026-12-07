@@ -51,9 +51,9 @@
           <h1 class="h1">性能不是一个数，<br><span class="grad-text">是一组边界。</span></h1>
           <p class="lede">同一个实现，在宽查询与窄查询、分数靠前与靠后、顺序扫描与跨步跳转下会给出完全不同的结论。这里把数字、机器、合成属性和不适用范围一起列出来。</p>
           <div class="chips">
-            <span class="tag tag-cyan">Apple M3 Pro</span>
-            <span class="tag tag-indigo">synthetic</span>
-            <span class="tag tag-green">not an SLA</span>
+            <span class="tag tag-cyan">Ryzen 7 5700G · v6</span>
+            <span class="tag tag-indigo">Apple M3 Pro · TopK</span>
+            <span class="tag tag-green">Block128</span>
             <span class="tag tag-amber">reproducible commands</span>
           </div>
         </div>
@@ -72,15 +72,16 @@
       <aside class="doc-toc" data-toc aria-label="本页目录">
         <div class="toc-label">On this page</div>
         <nav>
-          <a href="#summary">01 · 四个数字</a>
-          <a href="#memory">02 · 内存足迹</a>
-          <a href="#skipto">03 · Galloping SkipTo</a>
-          <a href="#wildcard">04 · Wildcard 表示</a>
-          <a href="#lookup">05 · 容器查找</a>
-          <a href="#topk">06 · Top K 剪枝</a>
-          <a href="#heap">07 · 延迟建堆</a>
-          <a href="#build">08 · 构建与冷启动</a>
-          <a href="#method">09 · 方法与复现</a>
+          <a href="#summary">01 · 核心指标</a>
+          <a href="#block128">02 · Block128 与 v6 实测</a>
+          <a href="#memory">03 · 内存足迹</a>
+          <a href="#skipto">04 · Galloping SkipTo</a>
+          <a href="#wildcard">05 · Wildcard 表示</a>
+          <a href="#lookup">06 · 容器查找</a>
+          <a href="#topk">07 · Top K 剪枝</a>
+          <a href="#heap">08 · 延迟建堆</a>
+          <a href="#build">09 · 构建与冷启动</a>
+          <a href="#method">10 · 方法与复现</a>
         </nav>
       </aside>
 
@@ -88,16 +89,40 @@
         <section id="summary">
           <h2 class="h2">01 · 四个数字，四种机制</h2>
           <div class="stat-grid">
-            <div class="stat"><div class="stat-value cyan">3.7<span class="unit">×</span></div><div class="stat-label">顺序 SkipTo · galloping vs 二分</div><div class="stat-note">N = 100K · synthetic</div></div>
-            <div class="stat"><div class="stat-value green">25<span class="unit">%</span></div><div class="stat-label">Roaring64 wildcard 存储</div><div class="stat-note">200 KB vs 800 KB</div></div>
+            <div class="stat"><div class="stat-value cyan">9.4<span class="unit">×</span></div><div class="stat-label">Block128 完整段压缩（顺序 ID）</div><div class="stat-note">单链 26.9× · Snowflake 2.5× · 0 新增 alloc</div></div>
+            <div class="stat"><div class="stat-value green">2.3<span class="unit">×</span></div><div class="stat-label">v6 高 K 检索加速（6.3 vs 14.3 μs）</div><div class="stat-note">allocs 102 → 25 · Top-K 38 → 2</div></div>
             <div class="stat"><div class="stat-value indigo">~270<span class="unit">KB</span></div><div class="stat-label">404 MB Segment 的 Reader RSS</div><div class="stat-note">mmap views excluded</div></div>
             <div class="stat"><div class="stat-value amber">321<span class="unit">×</span></div><div class="stat-label">宽查询随机分数 Top 10</div><div class="stat-note">best synthetic row</div></div>
           </div>
-          <p class="tiny dim" style="margin-top:14px">这些数字来自不同实验、不同年份与不同数据分布，不能相乘，也不能当作同一负载下的联合性能。</p>
+          <p class="tiny dim" style="margin-top:14px">这些数字来自不同实验、不同机器与不同数据分布，不能相乘，也不能当作同一负载下的联合性能。</p>
+        </section>
+
+        <section id="block128">
+          <h2 class="h2">02 · Segment v6 与 Block128 实测对比</h2>
+          <p class="lead">2026-12-06，AMD Ryzen 7 5700G / linux amd64，Go 1.24。对比 Raw LE64 与显式 opt-in <code>PostingEncodingBlock128</code>（阈值 128）的磁盘体积、稳态分配与端到端检索耗时。</p>
+
+          <div class="table-wrap">
+            <table class="data">
+              <thead><tr><th>场景</th><th>Raw LE64</th><th>Block128</th><th>压缩比 / 变化</th><th>稳态 Alloc</th></tr></thead>
+              <tbody>
+                <tr><td>单链 100K · 顺序 DocID</td><td class="num">800,008 B</td><td class="num good">29,720 B</td><td class="good">26.92× 压缩</td><td class="good">0 vs 0</td></tr>
+                <tr><td>单链 100K · Snowflake 稀疏</td><td class="num">800,008 B</td><td class="num good">265,672 B</td><td class="good">3.01× 压缩</td><td class="good">0 vs 0</td></tr>
+                <tr><td>完整段 50K×4 字段 · 顺序</td><td class="num">1,284,554 B · 63.1 μs</td><td class="num good">136,303 B · 83.9 μs</td><td class="good">9.42× 压缩 (+33% CPU)</td><td class="good">15 vs 15 (0 新增)</td></tr>
+                <tr><td>完整段 50K×4 字段 · Snowflake</td><td class="num">1,284,554 B · 107.3 μs</td><td class="num good">513,238 B · 126.6 μs</td><td class="good">2.50× 压缩 (+18% CPU)</td><td class="good">1133 vs 1133 (0 新增)</td></tr>
+                <tr><td><code>BenchmarkRetrieveHighK</code> (v5→v6)</td><td class="num">14.26 μs · 102 allocs</td><td class="num good">6.34 μs · 25 allocs</td><td class="good">2.25× 加速 · −75% alloc</td><td class="good">1,009 B/op</td></tr>
+                <tr><td><code>BenchmarkTopK</code> 稳态分配 (v5→v6)</td><td class="num">832 B · 38 allocs</td><td class="num good">160 B · 2 allocs</td><td class="good">−81% 内存 · −95% alloc</td><td class="good">2 allocs/op</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="callout good">
+            <span class="callout-icon">✓</span>
+            <p><strong>怎么选 Raw vs Block128：</strong>当全量索引大于物理内存或存在大量高频长链时，开启 <code>PostingEncodingBlock128</code> 可节省 2.5×–9.4× 磁盘与 OS Page Cache，大幅降低缺页抖动；对极度 CPU 敏感且可全驻内存的热点字段，可通过 <code>FieldPostingEncodings</code> 单独覆盖回 Raw。</p>
+          </div>
         </section>
 
         <section id="memory">
-          <h2 class="h2">02 · 内存足迹：文件很大，Reader 可以很小</h2>
+          <h2 class="h2">03 · 内存足迹：文件很大，Reader 可以很小</h2>
           <p class="lead">示例负载：5M Documents，每文档 10 个字段，约 50M EntryIDs。关键不是“文件 404 MB 所以进程要 404 MB”，而是 mmap 把文件映射成虚拟地址，真正进入 RSS 的是被访问的页。</p>
 
           <div class="table-wrap">
@@ -116,7 +141,7 @@
 
           <div class="callout warn">
             <span class="callout-icon">!</span>
-            <p><strong>不要只按文件大小估算 RSS。</strong>FlatDict 词条元数据、Range 的部分结构、AC 的索引元数据会在打开时解码到 heap；“posting zero-copy”成立，“整个 SegmentReader zero-copy”不成立。真实占用请用压测。</p>
+            <p><strong>不要只按文件大小估算 RSS。</strong>Segment v6 已将 <code>FlatDict</code> 条目表、<code>RangeIndex (BEIRNG3)</code> 节点/点表、Block128 Skip Table 与 posting 全部纳入小端对齐零拷贝；仅 JSON MetaBlock、AC 符号表与少量索引句柄驻留 Go heap。真实占用请结合访问局部性压测。</p>
           </div>
 
           <h3 class="h3">mmap 的收益与代价</h3>
@@ -127,7 +152,7 @@
         </section>
 
         <section id="skipto">
-          <h2 class="h2">03 · Galloping SkipTo：顺序推进是主场景</h2>
+          <h2 class="h2">04 · Galloping SkipTo：顺序推进是主场景</h2>
           <p class="lead"><code>SkipTo(target)</code> 先把游标移到第一个 <code>EntryID ≥ target</code> 的位置。它先走当前条目快路径，再指数探测，最后二分。顺序推进和偶尔的大跨度跳转都能受益；真正的大跳跃上，二分已经足够好。</p>
 
           <div class="grid grid-2">
@@ -158,7 +183,7 @@
         </section>
 
         <section id="wildcard">
-          <h2 class="h2">04 · Wildcard：raw EntryID vs Roaring64</h2>
+          <h2 class="h2">05 · Wildcard：raw EntryID vs Roaring64</h2>
           <p class="lead">Wildcard（K=0）在内嵌 Segment 时是一段排序 EntryID 数组。可选的 Roaring64 sidecar 用压缩位图表示同一集合，在稠密场景下减少存储和反序列化成本。</p>
 
           <div class="table-wrap">
@@ -174,12 +199,12 @@
 
           <div class="callout">
             <span class="callout-icon">i</span>
-            <p><strong>默认路径不依赖 sidecar。</strong>Segment v5 内嵌 <code>__wildcards</code> block；Reader 在对齐的小端主机上借用 mmap，查询时每段 <code>SliceIterator</code> 组合成单个 <code>FieldCursor</code>，内部堆做懒 K 路归并——0 copies、0 sort。Roaring64 是可选存储/加载优化（见 <code>core/wildcard_iter_bench_test.go</code>）。</p>
+            <p><strong>默认路径不依赖 sidecar。</strong>Segment v6 内嵌 <code>__wildcards</code> block；Reader 在对齐的小端主机上借用 mmap，查询时每段 <code>SliceIterator</code> 组合成单个 <code>FieldCursor</code>，内部堆做懒 K 路归并——0 copies、0 sort。Roaring64 是可选存储/加载优化（见 <code>core/wildcard_iter_bench_test.go</code>）。</p>
           </div>
         </section>
 
         <section id="lookup">
-          <h2 class="h2">05 · 容器查找：FST 的“词表无关”</h2>
+          <h2 class="h2">06 · 容器查找：FST 的“词表无关”</h2>
           <p class="lead">FST 的查找沿 term 的状态机走，成本与词表规模无关。下面的命中/未命中数据说明：从 100K 到 1M，延迟基本持平；未命中路径零分配。</p>
 
           <div class="table-wrap">
@@ -201,7 +226,7 @@
         </section>
 
         <section id="topk">
-          <h2 class="h2">06 · Top K：加速很大，但只在特定分布</h2>
+          <h2 class="h2">07 · Top K：加速很大，但只在特定分布</h2>
           <p class="lead">10 万 Document，四个 Include 字段，Top 10，2026-11-09 Apple M3 Pro。宽查询 + 随机分数时，block_max 把布尔匹配回调从 100,000 次降到 107 次；高分单调靠后时反而比全量扫描更慢。</p>
 
           <div class="grid grid-2">
@@ -232,11 +257,11 @@
             </div>
           </div>
 
-          <p class="tiny dim" style="margin-top:12px">所有用例 38 allocs/op、约 832 B/op，来自查询初始化；分数查找和 collector 热路径没有新增分配。完整表与正确性边界见 <a href="./topk.html#bench">精确 Top K · 性能数据</a>。</p>
+          <p class="tiny dim" style="margin-top:12px">Segment v6 中 Top-K 稳态查询初始化分配已降至 <strong>160 B/op · 2 allocs/op</strong>（v5 为 832 B/op · 38 allocs/op）；分数查找和 collector 热路径无新增分配。完整表与正确性边界见 <a href="./topk.html#bench">精确 Top K · 性能数据</a>。</p>
         </section>
 
         <section id="heap">
-          <h2 class="h2">07 · 延迟建堆：有正收益，也有 +12.5%</h2>
+          <h2 class="h2">08 · 延迟建堆：有正收益，也有 +12.5%</h2>
           <p class="lead">固定 M=4096、DenseScoreTable，三次取中位数，单位 μs。包含 Reset、查分、去重与收集；不包含 collector 构造、布尔检索、上界查询和最终 <code>Scored()</code> 的复制排序。</p>
 
           <div class="table-wrap">
@@ -264,24 +289,24 @@
         </section>
 
         <section id="build">
-          <h2 class="h2">08 · 构建与冷启动：外排不是内存上限</h2>
+          <h2 class="h2">09 · 构建与冷启动：字节预算外排与 Full 复用</h2>
           <div class="grid grid-2">
             <div class="panel panel-pad">
               <div class="small-head"><span class="h4">构建</span><span class="tag tag-indigo">offline</span></div>
               <ul class="note-list" style="margin:0">
-                <li class="note-item"><span class="bullet">1</span><span>单段建议 ≤ 5M docs；段数增加会提高串行游标归并成本。</span></li>
-                <li class="note-item"><span class="bullet">2</span><span><code>MaxDistinctKeysInMemory</code> 限制的是 distinct key 数，不是 posting 数；热点 key 仍占内存。</span></li>
-                <li class="note-item"><span class="bullet">3</span><span>外排控制部分峰值，不等于严格内存上限；最终字典、range 区间、去重集仍在内存。</span></li>
+                <li class="note-item"><span class="bullet">1</span><span>单段建议 ≤ 5M docs；Full 与 Delta 均走 <code>bufio</code> 缓冲流式写盘并单趟同步计算 SHA-256。</span></li>
+                <li class="note-item"><span class="bullet">2</span><span><code>MaxSpillBufferBytes</code> 按近似字节预算（keys + EntryIDs，默认 64 MiB）精准溢写，低基数热点 key 也能受控。</span></li>
+                <li class="note-item"><span class="bullet">3</span><span>外排控制收集阶段峰值，最终字典、range 区间、去重集仍在内存，需预留进程余量。</span></li>
                 <li class="note-item"><span class="bullet">4</span><span>全内存与溢写配置输出相同字节；<code>Write()</code> 成功/失败都会关闭并清理私有临时目录。</span></li>
               </ul>
             </div>
             <div class="panel panel-pad">
-              <div class="small-head"><span class="h4">冷启动</span><span class="tag tag-amber">page cache</span></div>
+              <div class="small-head"><span class="h4">冷启动与热更新</span><span class="tag tag-amber">page cache</span></div>
               <ul class="note-list" style="margin:0">
                 <li class="note-item"><span class="bullet">1</span><span><code>MmapVerify</code> 会校验文件大小与整文件 SHA-256，冷启动会扫所有数据页。</span></li>
-                <li class="note-item"><span class="bullet">2</span><span><code>MmapTrustPublished</code> 跳过 payload 哈希，仍保留尺寸、结构、block 边界与 checksum 元数据格式校验。</span></li>
-                <li class="note-item"><span class="bullet">3</span><span>首次查询触发缺页，RSS 约 +5 MB；发布后建议预热，避免尾部延迟抖动。</span></li>
-                <li class="note-item"><span class="bullet">4</span><span>验证元数据随字典/状态/节点规模增长；关闭哈希不代表常数时间冷启动。</span></li>
+                <li class="note-item"><span class="bullet">2</span><span><code>Holder.Reload</code> 在仅 Delta 变更时自动复用已加载的 <code>FullEngine</code>，免去每轮刷新重扫 Full。</span></li>
+                <li class="note-item"><span class="bullet">3</span><span><code>MmapTrustPublished</code> 跳过 payload 哈希，仍保留尺寸、结构、block 边界与 Block128 校验。</span></li>
+                <li class="note-item"><span class="bullet">4</span><span>首次查询触发缺页，发布后建议预热；开启 Block128 可显著缩小冷启动与热页集合。</span></li>
               </ul>
             </div>
           </div>
@@ -299,7 +324,7 @@
         </section>
 
         <section id="method">
-          <h2 class="h2">09 · 方法与复现：这些数字是怎么来的</h2>
+          <h2 class="h2">10 · 方法与复现：这些数字是怎么来的</h2>
           <div class="grid grid-2">
             <div class="panel panel-pad">
               <div class="small-head"><span class="h4">属性</span><span class="tag tag-cyan">read me first</span></div>
@@ -318,10 +343,14 @@
 make build
 go vet ./...
 
-go test -race ./core ./engine ./loader
+go test -race -count=1 ./...
+
+go test . -run '^$' \
+  -bench '^BenchmarkBlock128Retrieve$' \
+  -benchmem -benchtime=200ms
 
 go test ./engine -run '^$' \
-  -bench '^BenchmarkTopK$' \
+  -bench 'BenchmarkRetrieveHighK|BenchmarkTopK$' \
   -benchmem -benchtime=200ms
 
 go test ./core -run '^$' \
@@ -350,7 +379,7 @@ go test ./core -run '^$' \
     <div class="container">
       <div class="footer-main">
         <div class="footer-brand"><a class="brand" href="./index.html"><svg class="brand-mark" viewBox="0 0 32 32" fill="none" aria-hidden="true"><rect x="1.25" y="1.25" width="29.5" height="29.5" rx="8" stroke="#c9bfae" stroke-width="1.5"/><path d="M9 10.5h7.5M9 16h13M9 21.5h5.5" stroke="#7a7164" stroke-width="1.6" stroke-linecap="round"/><circle cx="22.5" cy="10.5" r="2.1" fill="#9a3412"/><circle cx="26.5" cy="21.5" r="2.1" fill="#1f4e79"/></svg><span class="brand-name">be<span>_</span>indexer</span></a><p>高性能布尔表达式索引 SDK。离线编译规则，在线只读归并。</p><div class="chips" style="margin-top:14px"><span class="chip">Go</span><span class="chip">MIT</span><span class="chip">mmap</span></div></div>
-        <div class="footer-col"><h4>原理</h4><a href="./architecture.html#entryid">EntryID 编码</a><a href="./architecture.html#kgroups">K-Groups 归并</a><a href="./architecture.html#segment">Segment v5</a><a href="./architecture.html#snapshot">full + delta</a></div>
+        <div class="footer-col"><h4>原理</h4><a href="./architecture.html#entryid">EntryID v6 编码</a><a href="./architecture.html#kgroups">K-Groups 归并</a><a href="./architecture.html#segment">Segment v6</a><a href="./architecture.html#snapshot">full + delta</a></div>
         <div class="footer-col"><h4>深入</h4><a href="./containers.html">索引容器</a><a href="./topk.html">精确 Top K</a><a href="./performance.html">性能数据</a><a href="./start.html">快速上手</a></div>
         <div class="footer-col"><h4>资源</h4><a href="https://github.com/echoface/be_indexer" target="_blank" rel="noopener">GitHub</a><a href="https://github.com/echoface/be_indexer/blob/main/docs/README.md" target="_blank" rel="noopener">文档索引</a><a href="https://github.com/echoface/be_indexer/blob/main/README.md" target="_blank" rel="noopener">README</a><a href="https://github.com/echoface/be_indexer/blob/main/LICENSE" target="_blank" rel="noopener">License</a></div>
       </div>

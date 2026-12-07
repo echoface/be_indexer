@@ -85,8 +85,9 @@
           <a href="#publish">06 · 发布与加载</a>
           <a href="#reload">07 · 热更新</a>
           <a href="#topk">08 · Top K</a>
-          <a href="#observe">09 · 可观测性</a>
-          <a href="#anti">10 · 反模式</a>
+          <a href="#observe">09 · 诊断、熔断与 GC</a>
+          <a href="#ads-recipe">10 · 广告粗召最佳实践</a>
+          <a href="#anti">11 · 反模式</a>
         </nav>
       </aside>
 
@@ -135,15 +136,15 @@ fields := be_indexer.Schema{
                 <tr><td>超大高熵 key（设备号、UUID、hash）</td><td><code>mph_dict</code></td><td><code>default</code> / <code>number</code></td></tr>
                 <tr><td>超大结构化 key（URL、路径）</td><td><code>fst_dict</code></td><td><code>default</code></td></tr>
                 <tr><td>文本中筛多个关键词</td><td><code>ac_matcher</code></td><td><code>ac_matcher</code></td></tr>
-                <tr><td>数值区间（&gt;、&lt;、Between）</td><td><code>ext_range</code></td><td><code>ext_range</code></td></tr>
+                <tr><td>数值区间（&gt;、&gt;=、&lt;、&lt;=、Between、NotBetween、多点查询）</td><td><code>ext_range</code></td><td><code>ext_range</code></td></tr>
                 <tr><td>经纬度半径覆盖</td><td><code>default</code></td><td><code>proximitygeo</code></td></tr>
               </tbody>
             </table>
           </div>
 
-          <div class="callout warn">
-            <span class="callout-icon">!</span>
-            <p><strong>Schema 是索引身份的一部分。</strong>改字段名、<code>IndexType</code> 或 <code>Encoder</code> 都必须重新全量构建；delta 只能追加在同一 schema 下，否则 <code>OpenIndex</code> 会以 schema hash mismatch 拒绝加载。</p>
+          <div class="callout good">
+            <span class="callout-icon">✓</span>
+            <p><strong>Segment v6 支持向前兼容的增量 Schema 演进：</strong>新增可选字段时，可先灰度上线包含新字段的运行时 Schema（旧段缺失该字段时自动跳过，无滚动发布死锁），再异步发布含新字段的 Full/Delta。但<strong>删除已有字段或修改已有字段的 <code>IndexType</code>/<code>Encoder</code></strong> 仍需全量重建。</p>
           </div>
         </section>
 
@@ -167,6 +168,21 @@ fields := be_indexer.Schema{
                 <li class="note-item"><span class="bullet">×</span><span>指望 Exclude 表达“字段缺失即不匹配”。字段缺失时没有游标，Exclude 不生效。</span></li>
               </ul>
             </div>
+          </div>
+
+          <h3 class="h3">复杂嵌套规则：用 <code>expr.Compile</code> 自动转 DNF</h3>
+          <div class="codeblock">
+            <div class="codeblock-head"><span class="lang">go</span><span>AST → DNF compiler</span><button class="copy-btn" type="button" data-copy>复制</button></div>
+<pre><code>import "github.com/echoface/be_indexer/expr"
+
+// 支持任意嵌套 And / Or / Not、区间交集自动归一、矛盾子句剪枝与子句上限保护
+ast := expr.And(
+    expr.GTE("age", 18),
+    expr.LTE("age", 35), // 自动与 >=18 合并为 Between(18, 35)
+    expr.Or(expr.In("city", "bj", "sh"), expr.In("tier", "T1")),
+    expr.Not(expr.In("crowd", "competitor_blacklist")),
+)
+doc, err := expr.Compile(docID, ast, expr.CompileOptions{MaxConjunctions: 64})</code></pre>
           </div>
 
           <h3 class="h3">K 与通配</h3>
@@ -271,11 +287,17 @@ owned := collector.Bitmap().Clone()</code></pre>
     SnapshotWatermark: 100,
     Fields:            fields,
     Options: be_indexer.BuildDirectoryOptions{
-        MaxDocsPerSegment:       5_000_000,
-        MaxDistinctKeysInMemory: 2_000_000,
+        MaxDocsPerSegment:          5_000_000,
+        MaxSpillBufferBytes:        64 &lt;&lt; 20, // 按字节预算溢写，热点 key 也能精准控内存
         MaxWildcardEntriesInMemory: 1_000_000,
+        // 显式 opt-in 开启 Block128 倒排块压缩（长度 >= 128 压缩，短链自动 Raw）
+        PostingEncoding: be_indexer.PostingEncodingBlock128,
+        // 可选字段级覆盖（不影响 SchemaHash）：极热/高稀疏字段可单独保持 Raw
+        FieldPostingEncodings: map[be_indexer.FieldName]be_indexer.PostingEncoding{
+            "ultra_hot_tag": be_indexer.PostingEncodingRaw,
+        },
     },
-    FailMode: builder.FailFast,
+    FailMode: be_indexer.FailFast,
 })
 if err != nil { return err }
 defer full.Close()
@@ -299,7 +321,7 @@ fullDesc, err := full.Build()
     ToWatermarkInclusive:   110,
     Fields:                 fields,
     MaxMutations:           1_000_000,
-    FailMode:               builder.FailFast,
+    FailMode:               be_indexer.FailFast,
 })
 if err != nil { return err }
 defer delta.Close()
@@ -396,8 +418,8 @@ res, err := holder.Retrieve(assignments)</code></pre>
 
           <ul>
             <li><strong>每进程一个 Holder 单例即可。</strong>引擎与快照不可变，<code>Retrieve</code> 并发安全。</li>
-            <li><strong>CURRENT 未变化时 Reload 是 no-op</strong>，不会重新 mmap。</li>
-            <li><strong>旧快照按引用计数回收。</strong>在途查询继续持有旧 mmap，最后一个查询结束后才 unmap。</li>
+            <li><strong>增量 Delta 刷新自动复用 FullEngine：</strong>仅 Delta 变更时直接按引用计数复用已加载的 Full（不重读、不重 mmap、不重算哈希）；支持 <code>ReloadContext(ctx)</code> 取消控制。</li>
+            <li><strong>CURRENT 未变化时 Reload 是 no-op</strong>，不会重新 mmap；旧快照在最后一个在途查询结束后自动 unmap。</li>
             <li><strong>不要跨 Reload 持有 <code>UnsafeCurrent()</code> 返回的引擎</strong>；它仅供诊断。</li>
           </ul>
 
@@ -431,27 +453,89 @@ ranked, err := holder.RetrieveTopK(assignments, 100, nil)
         </section>
 
         <section id="observe">
-          <h2 class="h2">09 · 可观测性：把“无匹配”和“字段错误”分开</h2>
+          <h2 class="h2">09 · 可观测性、超时熔断、Explain 排障与代清理</h2>
           <div class="codeblock">
-            <div class="codeblock-head"><span class="lang">go</span><span>retrieve observer</span><button class="copy-btn" type="button" data-copy>复制</button></div>
-<pre><code>type obs struct{ matches int }
+            <div class="codeblock-head"><span class="lang">go</span><span>timeout + step guard + observer + explain + gc</span><button class="copy-btn" type="button" data-copy>复制</button></div>
+<pre><code>// 1. 线上超时取消与步数熔断（守住 P99 尾部延迟）
+qCtx, cancel := context.WithTimeout(reqCtx, 5*time.Millisecond)
+defer cancel()
+res, err := holder.Retrieve(assignments,
+    be_indexer.WithContext(qCtx),
+    be_indexer.WithMaxSteps(200_000),
+    be_indexer.WithObserver(&amp;obs{}),
+)
 
-func (o *obs) OnRetrieveStart(ctx *be_indexer.RetrieveContext) {}
-func (o *obs) OnRetrieveEnd(ctx *be_indexer.RetrieveContext)   {}
-func (o *obs) OnConjunctionMatch(docID be_indexer.DocID,
-    conjID be_indexer.ConjID) { o.matches++ }
-func (o *obs) OnExcludeSkip(docID be_indexer.DocID) {}
-func (o *obs) OnCursorInit(fieldCount int)          {}
+// 2. 线上排障：回答“某条广告为什么没召回？”
+explain, err := be_indexer.ExplainDocument(fields, targetDoc, assignments)
+log.Println(explain.String()) // 逐 Conjunction / Predicate 指出命中、缺失或被 Exclude 否决原因
 
-res, err := engine.Retrieve(assignments,
-    be_indexer.WithObserver(&obs{}))</code></pre>
+// 3. 离线定期安全清理旧代目录（保留最近 3 个 manifest 且跳过 1 小时内活跃文件）
+report, err := be_indexer.GCGenerations("/data/index", be_indexer.GCOptions{
+    KeepManifests: 3,
+    MinAge:        time.Hour,
+})</code></pre>
           </div>
 
-          <p>实现 <code>core.FieldErrorObserver</code> 还能收到 <code>OnFieldError</code>。建议至少采集：命中数、耗时、被跳过的字段错误数、exclude skip 次数。核心检索改动上线前，用原始规则逐条求值做 Shadow Testing，保证随机查询结果 100% 一致。</p>
+          <p>实现 <code>core.FieldErrorObserver</code> 还能收到 <code>OnFieldError</code>。建议线上至少采集：命中数、耗时、步数熔断率、被跳过的字段错误数、exclude skip 次数与 <code>holder.FullReuseCount()</code>。</p>
+        </section>
+
+        <section id="ads-recipe">
+          <h2 class="h2">10 · 广告系统最佳实践：多路粗召 + 双塔向量协同</h2>
+          <p class="lead">在“双塔召回 → 粗排 → 精排”的广告架构中（见<a href="./index.html#ad-architecture">首页广告系统架构图</a>），<code>be_indexer</code> 既能作为独立的硬定向粗召通道，又能为双塔 ANN 向量召回提供 100% 合规的布尔过滤集合。</p>
+
+          <div class="codeblock">
+            <div class="codeblock-head"><span class="lang">go</span><span>ads multi-channel recall · dual-tower + be_indexer</span><button class="copy-btn" type="button" data-copy>复制</button></div>
+<pre><code>// 1. 请求侧构建结构化定向输入（与 User Tower DNN 并行执行）
+assigns := be_indexer.Assignments{
+    "city":     req.CityID,
+    "age":      req.UserAge,                // ext_range 点查（支持多值切片）
+    "crowd":    req.AudiencePacks,          // 人群包（含正向与排除）
+    "keyword":  req.PageTitleAndQuery,      // ac_matcher 关键词子串
+    "lbs":      geo.GeoQuery{Lat: req.Lat, Lng: req.Lng}, // proximitygeo
+}
+
+// 2. 通道 A：硬定向粗召（可挂载先验 Bid×pCTR 的 BlockMaxScoreTable 做 Top-K 截断）
+qCtx, cancel := context.WithTimeout(reqCtx, 3*time.Millisecond)
+defer cancel()
+
+// 模式 A（合规全集 + 过滤双塔）：产出 100% 满足广告主定向契约的 BitmapDocSet
+eligible, err := adHolder.Retrieve(assigns,
+    be_indexer.WithContext(qCtx),
+    be_indexer.WithMaxSteps(300_000),
+)
+if err != nil { return err }
+
+// 3. 通道 B：双塔 ANN 向量召回（User Embedding × Ad Embedding）
+// 用 eligible 校验向量召回候选，杜绝双塔把广告投给 Exclude 人群或非定向地域
+merged := make([]be_indexer.DocID, 0, 1000)
+for _, adID := range annVectorRecallIDs {
+    if eligible.Contains(adID) &amp;&amp; budgetActive(adID) &amp;&amp; !freqCapped(req.UserID, adID) {
+        merged = append(merged, adID)
+    }
+}
+
+// 模式 B（大盘定向直接 Top-K 粗召）：与向量召回并集后一起送入粗排/精排（pCTR/pCVR/eCPM）
+priorTopK, err := adHolder.RetrieveTopK(assigns, 500, nil, be_indexer.WithContext(qCtx))</code></pre>
+          </div>
+
+          <div class="grid grid-3" style="margin-top:18px">
+            <div class="panel panel-pad">
+              <div class="small-head"><span class="h4">编码选型</span><span class="tag tag-cyan">Block128</span></div>
+              <p class="small muted">全量广告库开启 <code>PostingEncodingBlock128</code> 节省 2.5–9× Page Cache；超热全站字段按需用 <code>FieldPostingEncodings</code> 保留 Raw。</p>
+            </div>
+            <div class="panel panel-pad">
+              <div class="small-head"><span class="h4">刷新解耦</span><span class="tag tag-indigo">3 个频率</span></div>
+              <p class="small muted">定向规则走天级 Full + 分钟级 Delta；先验分/出价走秒级 <code>BlockMaxScoreTable</code>；停投/超预算走实时过滤位图。</p>
+            </div>
+            <div class="panel panel-pad">
+              <div class="small-head"><span class="h4">灰度加字段</span><span class="tag tag-green">零死锁</span></div>
+              <p class="small muted">业务新增定向维度时，先上线新版服务 Schema（向后兼容旧段），再发布带新字段的离线索引。</p>
+            </div>
+          </div>
         </section>
 
         <section id="anti">
-          <h2 class="h2">10 · 反模式：上线前逐条排除</h2>
+          <h2 class="h2">11 · 反模式：上线前逐条排除</h2>
           <div class="table-wrap">
             <table class="data">
               <thead><tr><th>反模式</th><th>后果</th></tr></thead>
@@ -488,7 +572,7 @@ res, err := engine.Retrieve(assignments,
     <div class="container">
       <div class="footer-main">
         <div class="footer-brand"><a class="brand" href="./index.html"><svg class="brand-mark" viewBox="0 0 32 32" fill="none" aria-hidden="true"><rect x="1.25" y="1.25" width="29.5" height="29.5" rx="8" stroke="#c9bfae" stroke-width="1.5"/><path d="M9 10.5h7.5M9 16h13M9 21.5h5.5" stroke="#7a7164" stroke-width="1.6" stroke-linecap="round"/><circle cx="22.5" cy="10.5" r="2.1" fill="#9a3412"/><circle cx="26.5" cy="21.5" r="2.1" fill="#1f4e79"/></svg><span class="brand-name">be<span>_</span>indexer</span></a><p>高性能布尔表达式索引 SDK。离线编译规则，在线只读归并。</p><div class="chips" style="margin-top:14px"><span class="chip">Go</span><span class="chip">MIT</span><span class="chip">mmap</span></div></div>
-        <div class="footer-col"><h4>原理</h4><a href="./architecture.html#entryid">EntryID 编码</a><a href="./architecture.html#kgroups">K-Groups 归并</a><a href="./architecture.html#segment">Segment v5</a><a href="./architecture.html#snapshot">full + delta</a></div>
+        <div class="footer-col"><h4>原理</h4><a href="./architecture.html#entryid">EntryID v6 编码</a><a href="./architecture.html#kgroups">K-Groups 归并</a><a href="./architecture.html#segment">Segment v6</a><a href="./architecture.html#snapshot">full + delta</a></div>
         <div class="footer-col"><h4>深入</h4><a href="./containers.html">索引容器</a><a href="./topk.html">精确 Top K</a><a href="./performance.html">性能数据</a><a href="./start.html">快速上手</a></div>
         <div class="footer-col"><h4>资源</h4><a href="https://github.com/echoface/be_indexer" target="_blank" rel="noopener">GitHub</a><a href="https://github.com/echoface/be_indexer/blob/main/docs/README.md" target="_blank" rel="noopener">文档索引</a><a href="https://github.com/echoface/be_indexer/blob/main/README.md" target="_blank" rel="noopener">README</a><a href="https://github.com/echoface/be_indexer/blob/main/LICENSE" target="_blank" rel="noopener">License</a></div>
       </div>

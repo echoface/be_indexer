@@ -4,15 +4,15 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>架构与实现 — be_indexer</title>
-  <meta name="description" content="be_indexer 架构深度解析：EntryID 位编码、K-Groups 单次多路归并、galloping SkipTo、Segment v5 mmap 零拷贝、wildcard 懒归并、full + delta 快照发布与回收。">
+  <meta name="description" content="be_indexer 架构深度解析：Segment v6 EntryID biasedDocID 位编码、K-Groups 零装箱多路归并、Block128 倒排块压缩、全零拷贝 FlatDict/RangeIndex v6、增量 Schema 演进与 full + delta 热更新。">
   <meta property="og:image" content="/og.png">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:image" content="/og.png">
   <meta property="og:title" content="架构与实现 — be_indexer">
-  <meta property="og:description" content="be_indexer 架构深度解析：EntryID 位编码、K-Groups 单次多路归并、galloping SkipTo、Segment v5 mmap 零拷贝、wildcard 懒归并、full + delta 快照发布与回收。">
+  <meta property="og:description" content="be_indexer 架构深度解析：Segment v6 EntryID biasedDocID 位编码、K-Groups 零装箱多路归并、Block128 倒排块压缩、全零拷贝 FlatDict/RangeIndex v6、增量 Schema 演进与 full + delta 热更新。">
   <meta property="og:type" content="website">
   <meta name="twitter:title" content="架构与实现 — be_indexer">
-  <meta name="twitter:description" content="be_indexer 架构深度解析：EntryID 位编码、K-Groups 单次多路归并、galloping SkipTo、Segment v5 mmap 零拷贝、wildcard 懒归并、full + delta 快照发布与回收。">
+  <meta name="twitter:description" content="be_indexer 架构深度解析：Segment v6 EntryID biasedDocID 位编码、K-Groups 零装箱多路归并、Block128 倒排块压缩、全零拷贝 FlatDict/RangeIndex v6、增量 Schema 演进与 full + delta 热更新。">
   <meta name="theme-color" content="#f6f1e7">
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
   <link rel="icon" href="./favicon.ico" sizes="any">
@@ -62,17 +62,18 @@
           <p class="lede">从 DNF 到 EntryID，从 pivot 到 mmap。本文按数据实际流动的顺序拆解 be_indexer：先看规则怎样被编码，再看游标怎样竞速，最后看快照怎样发布与回收。</p>
           <div class="chips">
             <span class="tag tag-cyan">K-Groups</span>
-            <span class="tag tag-indigo">EntryID</span>
-            <span class="tag tag-green">Segment v5</span>
-            <span class="tag tag-amber">full + delta</span>
+            <span class="tag tag-indigo">EntryID v6</span>
+            <span class="tag tag-green">Segment v6</span>
+            <span class="tag tag-amber">Block128</span>
+            <span class="tag tag-cyan">full + delta</span>
           </div>
         </div>
         <div class="panel panel-pad">
           <div class="kv">
-            <dt>在线目标</dt><dd>单次查询完成所有字段、所有段的布尔求交</dd>
-            <dt>离线目标</dt><dd>不可变 Segment，可校验、可回滚、可 mmap</dd>
-            <dt>核心循环</dt><dd>排序头部 → 读 K → pivot → SkipTo → 命中/短路</dd>
-            <dt>明确边界</dt><dd>posting 零拷贝成立；整个 Reader 零拷贝不成立</dd>
+            <dt>在线目标</dt><dd>零装箱 QueryKey + 池化 CursorSink 完成单次多路归并</dd>
+            <dt>离线目标</dt><dd>不可变 Segment v6（字节预算外排 + 单趟 SHA-256 + Block128）</dd>
+            <dt>核心循环</dt><dd>排序头部 → 读 K → pivot → Doc 级跳过 / Exclude 短路</dd>
+            <dt>零拷贝范围</dt><dd>posting、Block128 Skip Table、FlatDict、RangeIndex v6、AC 数组与 wildcard</dd>
           </div>
         </div>
       </div>
@@ -84,11 +85,11 @@
         <nav>
           <a href="#split">01 · 读写分离</a>
           <a href="#model">02 · 规则与 K</a>
-          <a href="#entryid">03 · EntryID 位编码</a>
+          <a href="#entryid">03 · EntryID v6 位编码</a>
           <a href="#kgroups">04 · K-Groups 归并</a>
-          <a href="#segment">05 · Segment v5</a>
+          <a href="#segment">05 · Segment v6 与 Block128</a>
           <a href="#zerocopy">06 · Wildcard 与零拷贝</a>
-          <a href="#snapshot">07 · full + delta</a>
+          <a href="#snapshot">07 · full + delta 与增量 Schema</a>
           <a href="#correctness">08 · 正确性与边界</a>
         </nav>
       </aside>
@@ -131,7 +132,7 @@
 
                 <rect x="532" y="250" width="190" height="60" rx="9" class="box box-c"/>
                 <text x="627" y="274" class="t" text-anchor="middle">segment</text>
-                <text x="627" y="292" class="ts" text-anchor="middle">v5 · dict · posting · container</text>
+                <text x="627" y="292" class="ts" text-anchor="middle">v6 · Block128 · zero-copy</text>
 
                 <rect x="400" y="350" width="240" height="48" rx="9" class="box box-g"/>
                 <text x="520" y="371" class="t" text-anchor="middle">core</text>
@@ -157,25 +158,25 @@
 
           <h3 class="h3">构建路径</h3>
           <div class="flow-line">
-            <span class="flow-node">Document</span><span class="arrow">→</span>
+            <span class="flow-node">expr.Compile / Document</span><span class="arrow">→</span>
             <span class="flow-node">Normalize / Validate</span><span class="arrow">→</span>
             <span class="flow-node">SchemaCodec</span><span class="arrow">→</span>
             <span class="flow-node">PredicateEncoder</span><span class="arrow">→</span>
             <span class="flow-node">SegmentBuilder</span><span class="arrow">→</span>
-            <span class="flow-node hot">Segment v5</span>
+            <span class="flow-node hot">Segment v6</span>
           </div>
-          <p>构建阶段完成所有昂贵工作：展开 DNF、校验同字段唯一 Include、编码值、外排大字典、压缩 interval、构建 AC 自动机、写 checksum。在线路径不重新解析规则，也不访问原始 Document。</p>
+          <p>构建阶段完成所有昂贵工作：AST→DNF 编译（<code>expr</code>）、校验同字段唯一 Include、编码值、按字节预算（<code>MaxSpillBufferBytes</code>）带缓冲外排、可选 Block128 位打包压缩、构建 AC 自动机与线段树、单趟流式计算整文件 SHA-256。在线路径不重新解析规则，也不访问原始 Document。</p>
 
           <h3 class="h3">查询路径</h3>
           <div class="flow-line">
             <span class="flow-node">Assignments</span><span class="arrow">→</span>
-            <span class="flow-node">EncodeAssignment</span><span class="arrow">→</span>
-            <span class="flow-node">MatchQuery</span><span class="arrow">→</span>
+            <span class="flow-node">QueryKey (共享编码)</span><span class="arrow">→</span>
+            <span class="flow-node">MatchQueryInto</span><span class="arrow">→</span>
             <span class="flow-node">FieldCursor × N</span><span class="arrow">→</span>
             <span class="flow-node hot">matchConjunctions</span><span class="arrow">→</span>
             <span class="flow-node">Collector</span>
           </div>
-          <p>构造引擎时预解析字段，热路径不重复查 map。每个字段把多值、多 segment 的 posting 游标组合成一个 <code>FieldCursor</code>；所有字段游标在一次查询中串行归并，不自动并行。</p>
+          <p>构造引擎时预解析字段，热路径不重复查 map。<code>CompositeEngine</code> 对 Full 和 Delta 只编码一次 <code>QueryKey</code>；每个容器通过 <code>BlockContext</code> 把命中的游标直接写入池化的 <code>CursorSink</code>（无 <code>Term()</code> 装箱、无中间切片分配）；所有字段游标在单次查询中串行归并，并支持 <code>WithContext</code> / <code>WithMaxSteps</code> 熔断。</p>
 
           <div class="callout">
             <span class="callout-icon">i</span>
@@ -217,21 +218,20 @@
         </section>
 
         <section id="entryid">
-          <h2 class="h2">03 · EntryID：把 K 放进排序键</h2>
-          <p class="lead">EntryID 是一个 64 位整数。它不记录字段或 term 身份，只记录“这个倒排条目属于哪个 Conjunction、是 Include 还是 Exclude”。字段身份来自它所在的 Posting List。</p>
+          <h2 class="h2">03 · EntryID v6：K 在顶层，biasedDocID 在 conjIndex 之上</h2>
+          <p class="lead">EntryID 是一个 64 位整数。Segment v6 引入保序无符号偏置键 <code>biasedDocID = uint64(docID + MaxDocID)</code>，并把 <code>biasedDocID</code> 提到 <code>conjIndex</code> 之上，让同一文档在同 K 组内的所有子句严格连续且按有符号 DocID 升序排列。</p>
 
           <div class="formula">
-            <strong>ConjID</strong> = reserved(4) | K(8) | index(8) | sign(1) | abs(DocID)(43)<br>
-            <strong>EntryID</strong> = ConjID &lt;&lt; 4 | include(1bit) &nbsp;→&nbsp; K(8) | index(8) | sign(1) | abs(DocID)(43) | reserved(3) | include(1)
+            <strong>ConjID (v6)</strong> = reserved(4) | K(8) | biasedDocID(44) | index(8)<br>
+            <strong>EntryID (v6)</strong> = ConjID &lt;&lt; 4 | include(1bit) &nbsp;→&nbsp; K(8) | biasedDocID(44) | index(8) | reserved(3) | include(1)
           </div>
 
           <div class="panel panel-pad" style="margin-top:22px" data-bitfield>
-            <div class="small-head"><span class="h4">交互式位布局</span><span class="tag tag-cyan">EntryID · 64 bit</span></div>
+            <div class="small-head"><span class="h4">交互式位布局（Segment v6）</span><span class="tag tag-cyan">EntryID · 64 bit</span></div>
             <div class="bitfield-legend">
               <span><i style="background:#1f4e79"></i>K · bits 63–56</span>
-              <span><i style="background:#6b5b95"></i>index · 55–48</span>
-              <span><i style="background:#b45309"></i>sign · 47</span>
-              <span><i style="background:#0f766e"></i>abs(DocID) · 46–4</span>
+              <span><i style="background:#0f766e"></i>biasedDocID · 55–12 (docID + MaxDocID)</span>
+              <span><i style="background:#6b5b95"></i>index · 11–4</span>
               <span><i style="background:#c9bfae"></i>reserved · 3–1</span>
               <span><i style="background:#4d7c0f"></i>include · 0</span>
             </div>
@@ -262,15 +262,15 @@
               <button class="btn btn-ghost btn-sm" type="button" data-preset data-k="1" data-index="0" data-doc="-3" data-include="0">Exclude · doc -3</button>
               <button class="btn btn-ghost btn-sm" type="button" data-preset data-k="255" data-index="255" data-doc="8796093022207" data-include="1">边界值</button>
             </div>
-            <p class="tiny dim" style="margin-top:14px">示意输入受 <code>DocID ∈ [-(2^43−1), 2^43−1]</code>、<code>K &lt; 256</code>、Conjunction 数 <code>&lt; 256</code> 约束。ConjID 低 4 位留给 EntryID 的极性位。</p>
+            <p class="tiny dim" style="margin-top:14px">合法 <code>DocID ∈ [-(2^43−1), 2^43−1]</code> 双射到 <code>[0, 2^44−2]</code>，<code>max(biasedDocID)+1</code> 仍在 44 位内无溢出；最大合法 EntryID 严格小于哨兵 <code>EndEntryID = 0xFFFFFFFFFFFFFFFF</code>。</p>
           </div>
 
-          <h3 class="h3">排序顺序为什么是这样</h3>
-          <p>EntryID 的字典序等价于：<code>K → Conjunction index → sign → abs(DocID) → Include</code>。这意味着：</p>
+          <h3 class="h3">v6 排序顺序带来的三大直接收益</h3>
+          <p>EntryID v6 的无符号升序等价于：<code>K → signed DocID → Conjunction index → Include</code>。这一次性解决了 v5 的三个核心瓶颈：</p>
           <ul>
-            <li><strong>同 K 的条目连续。</strong>查询可以从最小头部动态读取 K，不需要物理 K 分桶。</li>
-            <li><strong>conjunction 内 Exclude 在 Include 之前。</strong>同一 Conjunction 的 Exclude 条目低位为 0，Include 为 1。</li>
-            <li><strong>EntryID 顺序不是 signed DocID 顺序，也不是分数顺序。</strong>Top K 不能假设先遇到的 Document 分数更高。</li>
+            <li><strong>Doc 级整组跳过（<code>DocNextEntryID</code>）：</strong>当某文档被 <code>liveDocs</code> 隐藏，或在未挂 observer 时已经命中，游标直接跳到 <code>DocNextEntryID(K, docID)</code>，一步越过该文档在当前 K 组内的全部剩余 Conjunction。</li>
+            <li><strong>Top-K 前缀重启次数最高降 256×：</strong>同 K 组内 DocID 天然按有符号升序单调排列，<code>BlockMaxScoreTable.NextCompetitive</code> 只需按 K 边界（<code>1 &lt;&lt; 56</code>）重启，不再受 <code>conjIndex</code> 数量影响，也彻底消除了负 DocID 分段旋转。</li>
+            <li><strong>Block128 倒排压缩更紧凑：</strong>同一文档的子句聚集、顺序 DocID 差值集中，<code>mode 0</code> 快路径只需按 <code>(e[i]-e[i-1]) &gt;&gt; 12</code> 打包 44-bit 差值，完全不浪费低 12 位。</li>
           </ul>
 
           <div class="entry-order" aria-label="EntryID 排序示意">
@@ -335,60 +335,82 @@
         </section>
 
         <section id="segment">
-          <h2 class="h2">05 · Segment v5：为 mmap 设计的文件</h2>
-          <p class="lead">Segment 是一串按 8 字节对齐的 block。所有整数小端序；posting 与 wildcard 块可以在对齐的小端主机上直接借用为 Go slice。</p>
+          <h2 class="h2">05 · Segment v6：全零拷贝与 Block128 倒排块压缩</h2>
+          <p class="lead">Segment v6（魔数 <code>BEIDX\0\0\6</code>）是一串 8 字节对齐的不可变 block。在小端对齐主机上，不仅是 posting 与 wildcard，连 <code>FlatDict</code> 的 16B 条目表、<code>RangeIndex (BEIRNG3)</code> 的 24B 节点/64 位偏移表、Block128 的 Skip Table 全部支持零拷贝 mmap。</p>
 
           <div class="figure">
-            <div class="figure-head"><span class="label">figure 03</span><span>Segment v5 binary anatomy</span></div>
+            <div class="figure-head"><span class="label">figure 03</span><span>Segment v6 binary anatomy</span></div>
             <div class="figure-body">
               <div class="segment-stack">
-                <div class="seg-row magic"><span class="seg-name">MagicNumber</span><span class="seg-size">"BEIDX\0\0\5" · 8 B</span></div>
+                <div class="seg-row magic"><span class="seg-name">MagicNumber</span><span class="seg-size">"BEIDX\0\0\6" · 8 B</span></div>
                 <div class="seg-arrow">▼</div>
                 <div class="seg-row fields">
-                  <div style="display:flex;justify-content:space-between;gap:12px"><span class="seg-name">Per Field Blocks</span><span class="seg-size">按字段名排序</span></div>
+                  <div style="display:flex;justify-content:space-between;gap:12px"><span class="seg-name">Per Field Blocks</span><span class="seg-size">按字段名排序 · 8B 对齐</span></div>
                   <div class="seg-inner">
-                    <span>field_postings · FlatPostingList</span>
-                    <span>field_dict · FlatDict</span>
+                    <span>field_postings · Raw / Block128 自描述</span>
+                    <span>field_dict · Zero-Copy FlatDict v6</span>
                     <span>field_ac_matcher · Double-Array Trie</span>
-                    <span>field_ext_range · Segment Tree</span>
+                    <span>field_ext_range · BEIRNG3 (64-bit)</span>
                   </div>
                 </div>
                 <div class="seg-arrow">▼</div>
                 <div class="seg-row wild"><span class="seg-name">__wildcards</span><span class="seg-size">BEIENT1 · magic + count + N×EntryID</span></div>
                 <div class="seg-arrow">▼</div>
-                <div class="seg-row meta"><span class="seg-name">MetaBlock</span><span class="seg-size">JSON · schema hash · block offsets · checksums</span></div>
+                <div class="seg-row meta"><span class="seg-name">MetaBlock</span><span class="seg-size">JSON · Version=6 · Fields · schema_hash · checksums</span></div>
                 <div class="seg-arrow">▼</div>
                 <div class="seg-row offset"><span class="seg-name">MetaOffset</span><span class="seg-size">uint64 LE · 8 B</span></div>
               </div>
             </div>
-            <figcaption class="figure-caption">term 容器把 posting 放在独立 block，索引只保存 <code>PostingRef{Offset, Count}</code>；range 容器把点表、树节点与 postings 嵌入自己的 block。空字段可省略 block。</figcaption>
+            <figcaption class="figure-caption">所有 5 个内置容器（<code>default</code>、<code>mph_dict</code>、<code>fst_dict</code>、<code>ac_matcher</code>、<code>ext_range</code>）统一共享自描述倒排头，无需任何容器层适配即可无缝启用 Block128。</figcaption>
           </div>
 
-          <h3 class="h3">共享的 posting 原语</h3>
-          <div class="formula">FlatPostingList = Count(u32 LE) | Pad(u32 = 0) | EntryID × Count (u64 LE)</div>
-          <p><code>Pad</code> 的唯一职责是让 EntryID 数组从 8 字节边界开始。Reader 在 little-endian 且地址对齐时直接 <code>unsafe.Slice</code>；其他端序或非对齐输入显式逐项解码，保证正确性。</p>
+          <h3 class="h3">自描述倒排原语：Raw LE64 与 Block128 块压缩</h3>
+          <div class="formula">
+            <strong>Common Header (8B)</strong> = Count(u32 LE) | Flags(u32 LE: 0=Raw, 1=Block128)<br>
+            <strong>Raw (Flags=0)</strong> &nbsp;→&nbsp; EntryID × Count (u64 LE) · 8B 对齐零拷贝<br>
+            <strong>Block128 (Flags=1, Count≥128)</strong> &nbsp;→&nbsp; PayloadSize(u32) | BlockCount(u32) | blockMax[B] (u64 LE) | blockOff[B] (u32 LE) | [4B pad] | Packed Blocks | [0..7B pad]
+          </div>
+
+          <div class="grid grid-2" style="margin-top:18px">
+            <div class="panel panel-pad">
+              <div class="small-head"><span class="h4">v6 感知 3 模式位打包</span><span class="tag tag-cyan">128 entries / block</span></div>
+              <ul class="note-list" style="margin:0">
+                <li class="note-item"><span class="bullet">0</span><span><strong>DocID 快路径（主导）：</strong>同块 K 与低 12 位相同时仅打包 <code>biasedDocID</code> 44-bit 差值（顺序 ID 低至 1 bit/entry，单链压缩 <strong>26.9×</strong>）。</span></li>
+                <li class="note-item"><span class="bullet">1</span><span><strong>v6 61-bit 通用：</strong>多子句 / 混含 Exclude / 跨 K 边界时剔除 3 个零保留位保序打包。</span></li>
+                <li class="note-item"><span class="bullet">2</span><span><strong>64-bit 无损兜底：</strong>支持任意有序 uint64，短链（&lt;128）自动回退 Raw 零额外头开销。</span></li>
+              </ul>
+            </div>
+            <div class="panel panel-pad">
+              <div class="small-head"><span class="h4">零拷贝 Skip Table + 惰性解码</span><span class="tag tag-green">0 extra alloc</span></div>
+              <ul class="note-list" style="margin:0">
+                <li class="note-item"><span class="bullet">✓</span><span><code>blockMax[]</code> 与 <code>blockOff[]</code> 直接零拷贝映射；<code>SkipTo</code> 先在 <code>blockMax</code> 倍增跳跃，跳过块 0 解码 CPU。</span></li>
+                <li class="note-item"><span class="bullet">✓</span><span><code>PackedPostingCursor</code> 池化在 <code>CursorSink</code> 内，稳态查询 <strong>0 新增堆分配</strong>。</span></li>
+                <li class="note-item"><span class="bullet">✓</span><span>支持 Segment 级默认与 <code>FieldPostingEncodings</code> 字段级覆盖，<strong>不影响 SchemaHash</strong>，Raw/Block128 段可无感混读。</span></li>
+              </ul>
+            </div>
+          </div>
 
           <h3 class="h3">打开时校验：结构永远检查</h3>
           <div class="grid grid-2">
             <div class="panel panel-pad">
               <div class="small-head"><span class="h4">始终校验</span><span class="tag tag-green">structure</span></div>
               <ul class="note-list" style="margin:0">
-                <li class="note-item"><span class="bullet">✓</span><span>magic、版本、metadata 与 block 边界、schema hash</span></li>
-                <li class="note-item"><span class="bullet">✓</span><span>FlatDict 长度、偏移顺序与严格词典序</span></li>
-                <li class="note-item"><span class="bullet">✓</span><span>posting 引用长度、count 一致性与 padding</span></li>
-                <li class="note-item"><span class="bullet">✓</span><span>AC fail 链、output 引用；range 树拓扑、不可达节点与环</span></li>
+                <li class="note-item"><span class="bullet">✓</span><span>magic、Version=6、metadata 与 block 边界、<code>Fields</code> 与 <code>SchemaHash</code> 自检</span></li>
+                <li class="note-item"><span class="bullet">✓</span><span>FlatDict 长度、偏移顺序与严格词典序（不拷贝 <code>items</code>）</span></li>
+                <li class="note-item"><span class="bullet">✓</span><span>Raw / Block128 倒排头 flags、Skip Table 单调性与每块位宽/长度边界</span></li>
+                <li class="note-item"><span class="bullet">✓</span><span>AC fail 环检测与 output 引用；Range 树迭代 DFS 拓扑校验</span></li>
               </ul>
             </div>
             <div class="panel panel-pad">
               <div class="small-head"><span class="h4">checksum 开关</span><span class="tag tag-amber">payload only</span></div>
-              <p class="small muted">开关只控制是否扫描 payload 哈希，不关闭结构校验。range 验证使用迭代遍历，避免坏树导致递归栈溢出。第三方容器仍负责自己的私有格式。</p>
+              <p class="small muted">开关只控制是否扫描 payload 哈希，不关闭结构校验。Block128 校验复杂度仅 <code>O(blockCount)</code>，无需全量解压；第三方容器仍负责自己的私有格式。</p>
             </div>
           </div>
         </section>
 
         <section id="zerocopy">
           <h2 class="h2">06 · Wildcard 与零拷贝：把复制和排序消掉</h2>
-          <p class="lead">K=0 的 Conjunction 不产生任何 Include 条目，只产生 wildcard。Segment v5 把每段的 wildcard 内嵌为 <code>__wildcards</code> block；读取时借用 mmap，查询时用内部堆做懒 K 路归并。</p>
+          <p class="lead">K=0 的 Conjunction 不产生任何 Include 条目，只产生 wildcard。Segment v6 把每段的 wildcard 内嵌为 <code>__wildcards</code> block；读取时借用 mmap，查询时用内部堆做懒 K 路归并。</p>
 
           <div class="figure">
             <div class="figure-head"><span class="label">figure 04</span><span>zero-copy decision path</span></div>
@@ -431,8 +453,8 @@
                 <text x="488" y="60" class="tc">YES</text>
                 <text x="482" y="196" class="ts">NO</text>
 
-                <text x="30" y="270" class="ts">注意边界：FlatDict 的词条元数据、Range 的部分结构、AC 的索引元数据仍可能分配 heap；</text>
-                <text x="30" y="288" class="ts">“posting zero-copy”成立，“整个 SegmentReader zero-copy”不成立。</text>
+                <text x="30" y="270" class="ts">Segment v6 零拷贝覆盖：posting、Block128 Skip Table、FlatDict items、RangeIndex v6 节点/点表、AC 数组与 wildcard；</text>
+                <text x="30" y="288" class="ts">仅 JSON MetaBlock、AC 符号映射表及句柄字典驻留少量 Go heap（大端/非对齐输入自动回退显式解码）。</text>
               </svg>
             </div>
             <figcaption class="figure-caption">mmap 文件必须保持不可变；Reader 关闭前必须等待所有引用其数组/游标的查询结束。</figcaption>
@@ -466,8 +488,8 @@
         </section>
 
         <section id="snapshot">
-          <h2 class="h2">07 · full + delta：不可变快照与原子切换</h2>
-          <p class="lead">生产推荐一个 full 加一个累计 delta，各自可以包含多个 segment。每轮 delta 覆盖当前 full 截止位置之后的全部变更，发布时替换旧 delta。</p>
+          <h2 class="h2">07 · full + delta、增量 Schema 演进与 Full 复用</h2>
+          <p class="lead">生产推荐一个 full 加一个累计 delta，各自可以包含多个 segment。Segment v6 进一步引入<strong>向前兼容的增量 Schema 演进</strong>与 <strong><code>Holder.Reload</code> FullEngine 引用计数复用</strong>，彻底消除新增定向字段时的滚动发布死锁与每轮 Delta 刷新的重复冷启动开销。</p>
 
           <div class="formula">
             Result = (<strong>FullResult</strong> − ChangedDocs) ∪ (可见 <strong>DeltaResults</strong> − DeletedDocs)
@@ -542,10 +564,10 @@
           <h3 class="h3">热更新与引用计数</h3>
           <div class="timeline">
             <div class="timeline-item"><div class="timeline-time">T0</div><div class="timeline-body"><h4>Holder 持有当前快照</h4><p>引擎与 Segment 不可变，<code>Retrieve</code> 可被高并发调用。</p></div></div>
-            <div class="timeline-item"><div class="timeline-time">T1</div><div class="timeline-body"><h4>Reload 读取 CURRENT</h4><p>只读一次；引用未变化则 no-op，不重复 mmap。</p></div></div>
-            <div class="timeline-item"><div class="timeline-time">T2</div><div class="timeline-body"><h4>完整加载并校验新快照</h4><p>任何一步失败，关闭已创建的 Engine/Reader，旧快照继续服务。</p></div></div>
-            <div class="timeline-item"><div class="timeline-time">T3</div><div class="timeline-body"><h4>原子发布新快照</h4><p>新查询立即使用新快照；在途查询继续持有旧 mmap。</p></div></div>
-            <div class="timeline-item"><div class="timeline-time">T4</div><div class="timeline-body"><h4>最后一个查询释放旧快照</h4><p>引用计数归零后 unmap。旧快照的读取失败不会影响当前服务。</p></div></div>
+            <div class="timeline-item"><div class="timeline-time">T1</div><div class="timeline-body"><h4>Reload 读取 CURRENT</h4><p>支持 <code>ReloadContext(ctx)</code>；引用未变化则 no-op，不重复 mmap。</p></div></div>
+            <div class="timeline-item"><div class="timeline-time">T2</div><div class="timeline-body"><h4>复用未变更 Full + 加载新 Delta</h4><p>若新旧 Manifest 的 Full 标识（Generation/Path/Segments）一致，直接通过引用计数复用已有 <code>FullEngine</code>，仅加载校验新 Delta；任何失败自动回滚，旧快照继续服务。</p></div></div>
+            <div class="timeline-item"><div class="timeline-time">T3</div><div class="timeline-body"><h4>原子发布新快照 &amp; 增量 Schema 兼容</h4><p>运行时 Schema 可为旧段 Schema 的超集（只增新字段且已有字段 <code>IndexType</code>/<code>Encoder</code> 不变），新查询立即切换；在途查询继续持有旧 mmap。</p></div></div>
+            <div class="timeline-item"><div class="timeline-time">T4</div><div class="timeline-body"><h4>引用归零回收 + <code>GCGenerations</code></h4><p>在途查询释放后自动 unmap 旧快照；离线任务通过 <code>GCGenerations</code>（支持 <code>KeepManifests</code> / <code>MinAge</code> / <code>DryRun</code>）安全清理历史代目录。</p></div></div>
           </div>
         </section>
 
@@ -578,7 +600,7 @@
           <ul>
             <li><strong>零拷贝不是零分配。</strong>完整 <code>Retrieve</code> 仍会为编码、游标组合和结果所有权分配；核心 SkipTo/归并循环才保持零分配。</li>
             <li><strong>增加段数不会自动并行。</strong>单次查询串行组合所有段游标；并发查询才能利用多核。</li>
-            <li><strong>外排不是严格内存上限。</strong>它控制部分构建峰值，热点 posting、去重集、最终字典和 range 数据仍占内存。</li>
+            <li><strong>字节预算外排不是进程级硬上限。</strong><code>MaxSpillBufferBytes</code> 按字节预算（keys + EntryIDs）精准控制收集器溢写（即使低基数热点 key 也能触发），但最终字典、去重集与在线运行内存仍需留出余量。</li>
           </ul>
 
           <div class="callout good">
@@ -607,7 +629,7 @@
           <p>高性能布尔表达式索引 SDK。离线编译规则，在线只读归并。</p>
           <div class="chips" style="margin-top:14px"><span class="chip">Go</span><span class="chip">MIT</span><span class="chip">mmap</span></div>
         </div>
-        <div class="footer-col"><h4>原理</h4><a href="./architecture.html#entryid">EntryID 编码</a><a href="./architecture.html#kgroups">K-Groups 归并</a><a href="./architecture.html#segment">Segment v5</a><a href="./architecture.html#snapshot">full + delta</a></div>
+        <div class="footer-col"><h4>原理</h4><a href="./architecture.html#entryid">EntryID v6 编码</a><a href="./architecture.html#kgroups">K-Groups 归并</a><a href="./architecture.html#segment">Segment v6</a><a href="./architecture.html#snapshot">full + delta</a></div>
         <div class="footer-col"><h4>深入</h4><a href="./containers.html">索引容器</a><a href="./topk.html">精确 Top K</a><a href="./performance.html">性能数据</a><a href="./start.html">快速上手</a></div>
         <div class="footer-col"><h4>资源</h4><a href="https://github.com/echoface/be_indexer" target="_blank" rel="noopener">GitHub</a><a href="https://github.com/echoface/be_indexer/blob/main/docs/README.md" target="_blank" rel="noopener">文档索引</a><a href="https://github.com/echoface/be_indexer/blob/main/README.md" target="_blank" rel="noopener">README</a><a href="https://github.com/echoface/be_indexer/blob/main/LICENSE" target="_blank" rel="noopener">License</a></div>
       </div>

@@ -4,10 +4,10 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>be_indexer — 把布尔规则编译成一次归并</title>
-  <meta name="description" content="be_indexer 是 Go 编写的高性能布尔表达式索引 SDK：离线把 DNF 规则编译成不可变 Segment，在线以 mmap 零拷贝与单次多路归并完成匹配。适用于广告定向、推荐过滤与规则引擎。">
+  <meta name="description" content="be_indexer 是 Go 编写的高性能布尔表达式索引 SDK：Segment v6 全零拷贝 mmap、可选 Block128 块压缩、AST→DNF 编译器、精确 Top K 与 full+delta 快照。专为广告系统多路粗召与规则引擎设计。">
   <meta name="theme-color" content="#f6f1e7">
   <meta property="og:title" content="be_indexer — 把布尔规则编译成一次归并">
-  <meta property="og:description" content="VLDB 09 布尔表达式索引的工程化实现：K 编码进 EntryID、单次多路归并、mmap 零拷贝、full + delta、精确 Top K。">
+  <meta property="og:description" content="VLDB 09 布尔表达式索引的工程化实现：Segment v6 biasedDocID 位布局、Block128 块压缩、mmap 零拷贝、增量 Schema 演进、full + delta、精确 Top K。">
   <meta property="og:type" content="website">
   <meta property="og:image" content="/og.png">
   <meta name="twitter:card" content="summary_large_image">
@@ -56,24 +56,25 @@
     <section class="hero">
       <div class="container hero-grid">
         <div class="hero-copy">
-          <span class="eyebrow"><span class="dot"></span> VLDB 09 · Boolean Expression Indexing · Go SDK</span>
+          <span class="eyebrow"><span class="dot"></span> VLDB 09 · Segment v6 · Boolean Expression Indexing · Go SDK</span>
           <h1 class="display">把布尔规则，<br><span class="grad">编译成一次归并。</span></h1>
           <p class="lede">
-            be_indexer 是面向广告定向、推荐过滤和复杂规则引擎的高性能布尔表达式索引 SDK。
-            离线把 DNF 规则压成不可变 Segment，在线以 mmap 零拷贝和单次多路归并完成匹配。
+            be_indexer 是面向广告定向粗召、推荐硬过滤和复杂规则引擎的高性能布尔表达式索引 SDK。
+            离线把 DNF 规则编译成 <strong>Segment v6</strong>（全零拷贝 mmap + 可选 Block128 块压缩），在线以毫秒级单次多路归并输出 100% 合规的候选集，无缝衔接双塔语义召回与深度精排。
           </p>
           <div class="btn-row hero-actions">
             <a class="btn btn-primary" href="./start.html">
               5 分钟跑起来
               <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h9M8.5 4.5 12 8l-3.5 3.5"/></svg>
             </a>
+            <a class="btn btn-ghost" href="#ad-architecture">看广告系统架构</a>
             <a class="btn btn-ghost" href="./architecture.html">深入原理</a>
           </div>
           <div class="hero-meta">
-            <span><i></i> Go · MIT</span>
-            <span><i></i> mmap zero-copy</span>
-            <span><i></i> full + delta</span>
-            <span><i></i> exact Top K</span>
+            <span><i></i> Segment v6 · zero-copy</span>
+            <span><i></i> Block128 压缩</span>
+            <span><i></i> 增量 Schema 演进</span>
+            <span><i></i> Exact Top K</span>
           </div>
         </div>
 
@@ -105,24 +106,24 @@
       <div class="container">
         <div class="stat-grid reveal">
           <div class="stat">
-            <div class="stat-value cyan">3.7<span class="unit">×</span></div>
-            <div class="stat-label">Galloping SkipTo 顺序推进加速</div>
-            <div class="stat-note">N = 100K · 历史合成基准</div>
+            <div class="stat-value cyan">9.4<span class="unit">×</span></div>
+            <div class="stat-label">Block128 完整段文件压缩比</div>
+            <div class="stat-note">顺序 DocID · Snowflake 2.5× · 0 新增 alloc</div>
           </div>
           <div class="stat">
-            <div class="stat-value green">25<span class="unit">%</span></div>
-            <div class="stat-label">Roaring64 wildcard 存储占用</div>
-            <div class="stat-note">200 KB vs 800 KB raw EntryID</div>
+            <div class="stat-value green">256<span class="unit">×</span></div>
+            <div class="stat-label">v6 Top-K 前缀重启次数上限下降</div>
+            <div class="stat-note">biasedDocID 置顶 · 仅按 K 组重启</div>
           </div>
           <div class="stat">
-            <div class="stat-value indigo">~270<span class="unit">KB</span></div>
-            <div class="stat-label">404 MB Segment 的 Reader 常驻</div>
-            <div class="stat-note">其余是 mmap 虚拟地址视图</div>
+            <div class="stat-value indigo">6.3<span class="unit">μs</span></div>
+            <div class="stat-label">高 K 检索热路径耗时（Ryzen 7）</div>
+            <div class="stat-note">vs 优化前 14.3 μs · 分配降 75%</div>
           </div>
           <div class="stat">
-            <div class="stat-value amber">52.7<span class="unit">μs</span></div>
-            <div class="stat-label">宽查询 Top 10 分数剪枝</div>
-            <div class="stat-note">vs 16.9 ms 全量布尔命中</div>
+            <div class="stat-value amber">160<span class="unit">B</span></div>
+            <div class="stat-label">Exact Top-K 查询稳态内存分配</div>
+            <div class="stat-note">2 allocs/op · 宽查询随机分剪枝 321×</div>
           </div>
         </div>
       </div>
@@ -171,38 +172,38 @@
         <div class="grid grid-3">
           <a class="card card-link reveal" href="./architecture.html#entryid">
             <div class="card-top"><span class="icon-box cyan"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/><path d="M8 3v6M15 9v6M11 15v6"/></svg></span><span class="card-num">01</span></div>
-            <h3 class="h4">K 直接编码进 EntryID</h3>
-            <p>Conjunction 的 Include 数占 EntryID 高 8 位。相同 K 的条目天然相邻，查询时动态读取，不需要物理 K 分桶。</p>
-            <span class="card-arrow">看位布局与解码 <span>→</span></span>
+            <h3 class="h4">K + biasedDocID v6 位布局</h3>
+            <p>K 占高 8 位、保序偏置 DocID 置于 conjIndex 之上。同 K 内 DocID 严格有序且子句连续，支持 Doc 级整组跳过与 256× 更少 Top-K 重启。</p>
+            <span class="card-arrow">看位布局与交互解码 <span>→</span></span>
           </a>
           <a class="card card-link reveal reveal-delay-1" href="./architecture.html#kgroups">
             <div class="card-top"><span class="icon-box indigo"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 18 9 8l4 7 3-5 4 8"/><path d="M4 4v16h16"/></svg></span><span class="card-num">02</span></div>
-            <h3 class="h4">单次多路归并</h3>
-            <p>所有字段、所有 segment、wildcard 的游标进入同一张排序表。第 max(K,1) 个头部就是 pivot，一次推进一批。</p>
+            <h3 class="h4">零装箱单次多路归并</h3>
+            <p>值类型 <code>QueryKey</code> + 池化 <code>CursorSink</code>，所有字段、段与 wildcard 进入同一排序表；支持 <code>WithContext</code> 超时取消与 <code>WithMaxSteps</code> 步数熔断。</p>
             <span class="card-arrow">运行归并演示 <span>→</span></span>
           </a>
           <a class="card card-link reveal reveal-delay-2" href="./architecture.html#segment">
             <div class="card-top"><span class="icon-box green"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 5h16v4H4zM4 13h16v6H4z"/><path d="M8 17h2M8 9h2"/></svg></span><span class="card-num">03</span></div>
-            <h3 class="h4">mmap 零拷贝</h3>
-            <p>Segment 按 8 字节对齐、小端序落盘。对齐的小端主机直接把 posting 借成 <code>[]EntryID</code>，cold start 只映射，不复制。</p>
-            <span class="card-arrow">拆解 Segment v5 <span>→</span></span>
+            <h3 class="h4">Segment v6 全零拷贝 + Block128</h3>
+            <p><code>FlatDict</code>、<code>RangeIndex (BEIRNG3 64-bit)</code>、posting 全部对齐零拷贝；可选 <strong>Block128 块压缩</strong>（含零拷贝 Skip Table 与惰性解码），全 5 容器无缝支持。</p>
+            <span class="card-arrow">拆解 Segment v6 <span>→</span></span>
           </a>
           <a class="card card-link reveal" href="./containers.html">
             <div class="card-top"><span class="icon-box amber"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z"/><path d="m4 7.5 8 4.5 8-4.5M12 12v9"/></svg></span><span class="card-num">04</span></div>
-            <h3 class="h4">可插拔索引容器</h3>
-            <p>同一个 FlatPostingList，之上可以是 FlatDict、MPH、FST、AC 自动机或区间树。索引类型与值编码是两个正交轴。</p>
+            <h3 class="h4">五种容器 + AST 编译器 + Explain</h3>
+            <p>FlatDict / MPH / FST / AC / Range (含 <code>&gt;=</code>/<code>&lt;=</code>/<code>NotBetween</code>/多值查询)；内置 <code>expr.Compile</code> 自动做 AST→DNF 与区间归一，<code>ExplainDocument</code> 一键排障。</p>
             <span class="card-arrow">选择容器 <span>→</span></span>
           </a>
           <a class="card card-link reveal reveal-delay-1" href="./architecture.html#snapshot">
             <div class="card-top"><span class="icon-box violet"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M12 3v6M12 15v6M4 7l8 5 8-5M4 17l8-5 8 5"/><circle cx="12" cy="12" r="3"/></svg></span><span class="card-num">05</span></div>
-            <h3 class="h4">full + delta 快照</h3>
-            <p>全量代 + 累计增量层，通过不可变 manifest 与原子 CURRENT 切换。热更新时旧 mmap 等最后一个查询结束再回收。</p>
+            <h3 class="h4">增量 Schema + Full 复用热更新</h3>
+            <p>支持向前兼容新增字段，灰度上线无滚动死锁；<code>Holder.Reload</code> 自动按引用计数复用未变更的 Full 索引；附 <code>GCGenerations</code> 安全清理历史代。</p>
             <span class="card-arrow">看发布与回收 <span>→</span></span>
           </a>
           <a class="card card-link reveal reveal-delay-2" href="./topk.html">
             <div class="card-top"><span class="icon-box green"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M5 20V10M12 20V4M19 20v-7"/><path d="M3 20h18"/></svg></span><span class="card-num">06</span></div>
-            <h3 class="h4">精确 Top K sidecar</h3>
-            <p>分数不塞进 Segment。独立不可变分数表提供块上界，在布尔 pivot 之后剪掉整段不可能进入 Top N 的区间。</p>
+            <h3 class="h4">精确 Top K（Delta 优先预热）</h3>
+            <p>独立不可变 <code>BlockMaxScoreTable</code> 秒级刷新；Composite 层先扫 Delta 抬高阈值再剪枝 Full，不重建 Segment 即可响应出价与预估分波动。</p>
             <span class="card-arrow">看剪枝与延迟建堆 <span>→</span></span>
           </a>
         </div>
@@ -254,10 +255,10 @@
               <text x="282" y="141" class="tm">SchemaCodec → EntryID</text>
 
               <rect x="504" y="72" width="246" height="98" rx="10" class="box box-c"/>
-              <text x="520" y="97" class="t">Segment v5 (.bei)</text>
-              <text x="520" y="116" class="tm">FlatDict · FlatPostingList</text>
-              <text x="520" y="133" class="tm">AC DAT · Range tree · wildcards</text>
-              <text x="520" y="150" class="tm">MetaBlock + checksums</text>
+              <text x="520" y="97" class="t">Segment v6 (.bei)</text>
+              <text x="520" y="116" class="tm">Zero-Copy FlatDict · Block128/Raw</text>
+              <text x="520" y="133" class="tm">AC DAT · BEIRNG3 64b · wildcards</text>
+              <text x="520" y="150" class="tm">MetaBlock (Fields) + checksums</text>
 
               <rect x="796" y="82" width="270" height="78" rx="9" class="box box-g"/>
               <text x="812" y="106" class="t">Full + Delta + Manifest</text>
@@ -285,8 +286,8 @@
 
               <rect x="268" y="312" width="190" height="76" rx="9" class="box"/>
               <text x="282" y="336" class="t">SchemaCodec</text>
-              <text x="282" y="354" class="ts">每字段编码为查询词</text>
-              <text x="282" y="371" class="tm">ResolvedField.MatchQuery</text>
+              <text x="282" y="354" class="ts">零装箱 QueryKey 共享编码</text>
+              <text x="282" y="371" class="tm">MatchQueryInto + CursorSink</text>
 
               <rect x="504" y="312" width="246" height="76" rx="9" class="box box-c"/>
               <text x="520" y="336" class="t">FieldCursor × N</text>
@@ -320,7 +321,192 @@
           <span><i style="background:#1f4e79"></i> 离线构建</span>
           <span><i style="background:#0f766e"></i> 在线只读</span>
           <span><i style="background:#4d7c0f"></i> 结果与快照</span>
-          <span>数据来源：仓库 README 与 docs/architecture</span>
+          <span>数据来源：仓库 README 与 docs/design/segment-v6-rfc.md</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="ad-architecture">
+      <div class="container">
+        <div class="section-head reveal">
+          <div>
+            <span class="kicker">Ads Engine Blueprint · Dual-Tower + Boolean Targeting</span>
+            <h2 class="h2">在现代广告系统中，<br>be_indexer 站在多路粗召的第一道闸门。</h2>
+            <p class="lede">
+              现代计算广告采用<strong>“双塔架构 + 漏斗分层”</strong>：向量双塔解决<em>“用户可能对什么感兴趣”</em>的语义泛化，<code>be_indexer</code> 解决<em>“广告主定向契约是否 100% 满足”</em>的硬布尔约束——两者在粗召层并行互补，再统一汇聚到粗排与深度精排。
+            </p>
+          </div>
+          <a class="head-link mono small" href="./start.html#ads-recipe">看广告接入最佳实践 →</a>
+        </div>
+
+        <figure class="figure reveal">
+          <div class="figure-head"><span class="label">figure 02</span><span>ad retrieval &amp; ranking funnel · dual-tower + be_indexer</span></div>
+          <div class="figure-body flush">
+            <svg class="diagram" viewBox="0 0 1160 660" role="img" aria-label="现代广告系统双塔多路粗召与精排漏斗架构图：左侧离线双塔与布尔索引构建，右侧在线多路粗召（be_indexer 硬定向召回 + 双塔 ANN 向量召回）汇聚过滤，进入粗排、深度精排 eCPM 与重排竞价">
+              <defs>
+                <marker id="ad-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                  <path d="M0 0 10 5 0 10z" fill="#8a8175"/>
+                </marker>
+                <marker id="ad-ar-c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                  <path d="M0 0 10 5 0 10z" fill="#0f766e"/>
+                </marker>
+                <marker id="ad-ar-i" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                  <path d="M0 0 10 5 0 10z" fill="#1f4e79"/>
+                </marker>
+                <linearGradient id="ad-user-grad" x1="0" y1="0" x2="1" y2="0">
+                  <stop stop-color="#1f4e79" stop-opacity=".11"/><stop offset="1" stop-color="#1f4e79" stop-opacity=".02"/>
+                </linearGradient>
+                <linearGradient id="ad-item-grad" x1="0" y1="0" x2="1" y2="0">
+                  <stop stop-color="#0f766e" stop-opacity=".11"/><stop offset="1" stop-color="#0f766e" stop-opacity=".02"/>
+                </linearGradient>
+                <linearGradient id="ad-rank-grad" x1="0" y1="0" x2="0" y2="1">
+                  <stop stop-color="#b45309" stop-opacity=".09"/><stop offset="1" stop-color="#4d7c0f" stop-opacity=".05"/>
+                </linearGradient>
+              </defs>
+
+              <!-- TOP BAND: USER TOWER (ONLINE REQUEST) -->
+              <rect x="20" y="18" width="1120" height="114" rx="12" fill="url(#ad-user-grad)" stroke="rgba(31,78,121,.22)"/>
+              <text x="38" y="42" class="ti" letter-spacing="1.2">USER / CONTEXT TOWER · 请求侧实时感知（P99 &lt; 2 ms）</text>
+              <text x="1122" y="42" class="ts" text-anchor="end">单次广告请求 → 结构化定向特征 + 实时兴趣向量</text>
+
+              <rect x="38" y="54" width="220" height="64" rx="8" class="box box-i"/>
+              <text x="52" y="76" class="t">Ad Request + 画像</text>
+              <text x="52" y="93" class="ts">地域 / 年龄 / OS / LBS / 人群包</text>
+              <text x="52" y="109" class="tm">实时行为序列 · 上下文关键词</text>
+
+              <rect x="314" y="54" width="248" height="64" rx="8" class="box box-c"/>
+              <text x="328" y="76" class="t">结构化 Assignments</text>
+              <text x="328" y="93" class="ts">精确属性 · 多值标签 · 数值点 · 文本</text>
+              <text x="328" y="109" class="tm">Zero-Alloc QueryKey → be_indexer</text>
+
+              <rect x="618" y="54" width="246" height="64" rx="8" class="box box-i"/>
+              <text x="632" y="76" class="t">User Tower DNN</text>
+              <text x="632" y="93" class="ts">画像 + 实时行为序列编码</text>
+              <text x="632" y="109" class="tm">输出 User Embedding u(x) ∈ ℝ^d</text>
+
+              <rect x="920" y="54" width="202" height="64" rx="8" class="box"/>
+              <text x="934" y="76" class="t">实时约束状态</text>
+              <text x="934" y="93" class="ts">频控 / 曝光历史 / 反作弊</text>
+              <text x="934" y="109" class="tm">User Fatigue · Blocklist</text>
+
+              <path d="M258 86h48" class="line-c" stroke-width="1.6" marker-end="url(#ad-ar-c)"/>
+              <path d="M258 68 C 350 40, 520 40, 610 68" class="line-i" stroke-width="1.4" marker-end="url(#ad-ar-i)"/>
+
+              <!-- MIDDLE LEFT: AD TOWER (OFFLINE / NEARLINE) -->
+              <rect x="20" y="152" width="330" height="332" rx="12" fill="url(#ad-item-grad)" stroke="rgba(15,118,110,.22)"/>
+              <text x="38" y="177" class="tc" letter-spacing="1.2">AD / ITEM TOWER · 广告库离线 + 准实时</text>
+              <text x="38" y="195" class="ts">100万–1000万在投广告计划（Full 天级 + Delta 分钟级）</text>
+
+              <rect x="38" y="210" width="294" height="82" rx="8" class="box box-c"/>
+              <text x="52" y="232" class="t">广告定向规则库（Boolean Rules）</text>
+              <text x="52" y="250" class="ts">地域 / 年龄区间 / 人群包 / 关键词 / LBS / 排除</text>
+              <text x="52" y="266" class="tm">expr.Compile (AST→DNF) → Full + Delta</text>
+              <text x="52" y="282" class="tc">Segment v6 (.bei · Block128 · mmap)</text>
+
+              <rect x="38" y="306" width="294" height="72" rx="8" class="box box-i"/>
+              <text x="52" y="328" class="t">Ad Tower DNN · 语义 / 向量塔</text>
+              <text x="52" y="346" class="ts">创意图文 / 多模态 LLM / 历史转化特征</text>
+              <text x="52" y="364" class="tm">Ad Embedding v(ad) → HNSW / IVF-PQ</text>
+
+              <rect x="38" y="392" width="294" height="76" rx="8" class="box box-a"/>
+              <text x="52" y="414" class="t">先验 eCPM / 出价 Sidecar</text>
+              <text x="52" y="432" class="ts">Bid × 先验 pCTR / Pacing 系数（秒级刷新）</text>
+              <text x="52" y="450" class="tm">BlockMaxScoreTable · 无需重建 Segment</text>
+
+              <!-- MIDDLE CENTER: STAGE 1 MULTI-CHANNEL COARSE RETRIEVAL -->
+              <rect x="372" y="152" width="442" height="332" rx="12" fill="rgba(255,253,247,.75)" stroke="rgba(120,110,95,.28)"/>
+              <text x="390" y="177" class="t">STAGE 1 · 多路并行粗召回（千万 → 2,000–5,000 候选）</text>
+              <text x="798" y="177" class="tc" text-anchor="end">P99 &lt; 5 ms</text>
+
+              <!-- Channel A: be_indexer -->
+              <rect x="390" y="196" width="406" height="108" rx="9" class="box box-c" stroke-width="1.8"/>
+              <text x="406" y="218" class="t">通道 A · be_indexer 硬定向粗召（核心守门员）</text>
+              <text x="782" y="218" class="tc" text-anchor="end">100% 精确布尔语义</text>
+              <text x="406" y="238" class="ts">• K-Groups 单次多路归并：AND / OR / Exclude / Range / AC / Geo</text>
+              <text x="406" y="256" class="ts">• 可选 Exact Top-K（接入 BlockMaxScoreTable 按先验 eCPM 剪枝）</text>
+              <text x="406" y="274" class="ts">• 产出 100% 满足广告主定向契约的候选 BitmapDocSet</text>
+              <text x="406" y="292" class="tm">WithContext(5ms) · WithMaxSteps · Holder 零停顿热更新</text>
+
+              <!-- Channel B: Vector ANN -->
+              <rect x="390" y="318" width="406" height="74" rx="9" class="box box-i"/>
+              <text x="406" y="340" class="t">通道 B · 双塔语义 / 向量召回（ANN Search）</text>
+              <text x="406" y="358" class="ts">• inner_product(u(x), v(ad)) 挖掘兴趣泛化、长尾与冷启动广告</text>
+              <text x="406" y="376" class="tm">• 与 be_indexer 合规集合求交 / 硬定向后校验，杜绝越界投放</text>
+
+              <!-- Channel C: I2I / Hot / Behavioral -->
+              <rect x="390" y="406" width="406" height="62" rx="9" class="box"/>
+              <text x="406" y="428" class="t">通道 C · 行为序列 / I2I / 热门兜底召回</text>
+              <text x="406" y="446" class="ts">• 同样受 be_indexer 定向合规集 + 预算/频控 Bitmap 约束</text>
+
+              <!-- Arrows from User & Ad towers to Stage 1 -->
+              <path d="M438 118v70" class="line-c" stroke-width="1.8" marker-end="url(#ad-ar-c)"/>
+              <path d="M740 118v192" class="line-i" stroke-width="1.5" stroke-dasharray="4 4" marker-end="url(#ad-ar-i)"/>
+              <path d="M332 250h50" class="line-c" stroke-width="1.8" marker-end="url(#ad-ar-c)"/>
+              <path d="M332 342h50" class="line-i" stroke-width="1.5" marker-end="url(#ad-ar-i)"/>
+              <path d="M332 430 C 362 430, 358 278, 384 278" class="line" stroke-width="1.4" stroke-dasharray="3 4" marker-end="url(#ad-ar)"/>
+
+              <!-- RIGHT COLUMN: STAGE 2 -> 3 -> 4 -> 5 FUNNEL -->
+              <rect x="836" y="152" width="304" height="332" rx="12" fill="url(#ad-rank-grad)" stroke="rgba(180,83,9,.22)"/>
+              <text x="854" y="177" class="t">漏斗下游 · 过滤 → 粗排 → 精排 → 重排</text>
+
+              <rect x="854" y="194" width="268" height="58" rx="8" class="box box-g"/>
+              <text x="868" y="215" class="t">STAGE 2 · 融合与硬过滤</text>
+              <text x="868" y="232" class="ts">多路去重 · 预算/Pacing · 频控 · 定向校验</text>
+              <text x="868" y="246" class="tm">数千候选 → ~1,000 合规候选</text>
+
+              <rect x="854" y="268" width="268" height="56" rx="8" class="box box-a"/>
+              <text x="868" y="289" class="t">STAGE 3 · 粗排（Pre-Ranking）</text>
+              <text x="868" y="306" class="ts">轻量双塔 / COLD 模型 · CPU 快速打分</text>
+              <text x="868" y="319" class="tm">~1,000 → ~200 候选（&lt; 5 ms）</text>
+
+              <rect x="854" y="340" width="268" height="60" rx="8" class="box box-r"/>
+              <text x="868" y="361" class="t">STAGE 4 · 精排（Deep Ranking）</text>
+              <text x="868" y="378" class="ts">DIN / MMoE / 多模态语义交叉 · GPU</text>
+              <text x="868" y="393" class="tm">eCPM = Bid × pCTR × pCVR × 1000</text>
+
+              <rect x="854" y="416" width="268" height="54" rx="8" class="box box-g"/>
+              <text x="868" y="437" class="t">STAGE 5 · 重排与竞价（Auction）</text>
+              <text x="868" y="454" class="ts">GSP / VCG 计费 · 打散混排 → Top K 曝光</text>
+
+              <!-- Funnel arrows -->
+              <path d="M796 250h50" class="line-c" stroke-width="1.6" marker-end="url(#ad-ar-c)"/>
+              <path d="M796 355 C 822 355, 818 228, 846 228" class="line-i" stroke-width="1.4" marker-end="url(#ad-ar-i)"/>
+              <path d="M796 437 C 826 437, 822 238, 846 238" class="line" stroke-width="1.2" marker-end="url(#ad-ar)"/>
+              <path d="M1020 118v68" class="line" stroke-width="1.3" stroke-dasharray="3 4" marker-end="url(#ad-ar)"/>
+              <path d="M988 252v12" class="line" stroke-width="1.5" marker-end="url(#ad-ar)"/>
+              <path d="M988 324v12" class="line" stroke-width="1.5" marker-end="url(#ad-ar)"/>
+              <path d="M988 400v12" class="line" stroke-width="1.5" marker-end="url(#ad-ar)"/>
+
+              <!-- BOTTOM SUMMARY BAR -->
+              <rect x="20" y="502" width="1120" height="140" rx="12" class="box"/>
+              <text x="38" y="528" class="t">为什么双塔向量召回不能替代 be_indexer？（分工边界）</text>
+              <text x="38" y="552" class="ts">1. 商业契约零容错：广告主付费购买的“北京 + 18–35 岁 + 非竞品老客（Exclude）”属于硬约束；向量 ANN 近似检索无法保证 100% 不违约。</text>
+              <text x="38" y="574" class="ts">2. 双塔协同模式 A（并行 + 合规交集）：be_indexer 产出全量合规候选 BitmapDocSet，直接过滤双塔/I2I 召回结果，保证每条送入精排的广告都合法。</text>
+              <text x="38" y="596" class="ts">3. 双塔协同模式 B（定向粗召 + 先验 Top-K）：be_indexer 挂载 BlockMaxScoreTable（静态 Bid×pCTR 先验）在粗召层直接截断 Top 1000，把 GPU 精排算力留给高潜广告。</text>
+              <text x="38" y="618" class="tc">4. 在线排障与演进：线上广告“为什么没召回？”→ ExplainDocument 逐子句诊断；新增定向维度 → Segment v6 增量 Schema 演进零停机灰度。</text>
+            </svg>
+          </div>
+          <figcaption class="figure-caption">
+            <strong>核心分工：</strong><code>be_indexer</code> 承担广告系统中<strong>高并发、低延迟、100% 精确的布尔定向粗召与硬约束守门</strong>；双塔模型与深度精排专注语义泛化、兴趣匹配与 eCPM 预估。两者解耦部署、独立刷新（定向规则走 Full+Delta，先验分走 BlockMaxScoreTable，模型参数走双塔/精排服务）。
+          </figcaption>
+        </figure>
+
+        <div class="grid grid-3" style="margin-top:22px">
+          <article class="card reveal">
+            <div class="card-top"><span class="icon-box cyan">硬</span><span class="card-num">定向契约</span></div>
+            <h3 class="h4">零漏投、零违规排除</h3>
+            <p>支持任意 DNF 组合（AND/OR/NOT）、数值区间（年龄/出价/消费额）、关键词子串（AC）与 LBS 半径（proximitygeo），精确履行广告主投放定向。</p>
+          </article>
+          <article class="card reveal reveal-delay-1">
+            <div class="card-top"><span class="icon-box indigo">快</span><span class="card-num">算力护城河</span></div>
+            <h3 class="h4">为 GPU 精排挡掉 99% 无效候选</h3>
+            <p>千万级在投计划经 <code>be_indexer</code> 单次归并 + 先验 eCPM <code>BlockMaxScoreTable</code> 剪枝，1–3 ms 内压到千级合规候选，显著降低粗排/精排集群成本。</p>
+          </article>
+          <article class="card reveal reveal-delay-2">
+            <div class="card-top"><span class="icon-box green">稳</span><span class="card-num">生产运维</span></div>
+            <h3 class="h4">分钟级生效 + 毫秒级熔断</h3>
+            <p>新广告/停投计划分钟级随 Delta 生效，<code>Holder.Reload</code> 复用 Full 不抖动；<code>WithContext</code> + <code>WithMaxSteps</code> 守住广告请求 P99 尾部延迟。</p>
+          </article>
         </div>
       </div>
     </section>
@@ -346,17 +532,17 @@
             <div class="panel panel-pad" style="display:grid;gap:0">
               <a class="card-link" href="./architecture.html#entryid" style="display:flex;gap:16px;padding:18px 4px;border-bottom:1px solid var(--line);align-items:flex-start">
                 <span class="mono cyan" style="color:var(--cyan);font-size:12px">01</span>
-                <span><strong class="h4">EntryID 位编码</strong><br><span class="small muted">K / index / sign / DocID / include，以及为什么 K 在高位。</span></span>
+                <span><strong class="h4">EntryID v6 位编码</strong><br><span class="small muted">K / biasedDocID / index / include，Doc 级跳过与 Top-K 256× 减重启。</span></span>
                 <span class="mono" style="margin-left:auto;color:var(--dim)">→</span>
               </a>
               <a class="card-link" href="./architecture.html#kgroups" style="display:flex;gap:16px;padding:18px 4px;border-bottom:1px solid var(--line);align-items:flex-start">
                 <span class="mono" style="color:var(--cyan);font-size:12px">02</span>
-                <span><strong class="h4">K-Groups 归并</strong><br><span class="small muted">pivot 的正确性、SkipTo 的推进、Exclude 的短路。</span></span>
+                <span><strong class="h4">K-Groups 归并</strong><br><span class="small muted">pivot 正确性、Doc 级跳过、Exclude 单排序短路、超时熔断。</span></span>
                 <span class="mono" style="margin-left:auto;color:var(--dim)">→</span>
               </a>
               <a class="card-link" href="./architecture.html#segment" style="display:flex;gap:16px;padding:18px 4px;border-bottom:1px solid var(--line);align-items:flex-start">
                 <span class="mono" style="color:var(--cyan);font-size:12px">03</span>
-                <span><strong class="h4">Segment v5 与零拷贝</strong><br><span class="small muted">对齐、端序、校验、wildcard 懒归并。</span></span>
+                <span><strong class="h4">Segment v6 与 Block128 压缩</strong><br><span class="small muted">全零拷贝 FlatDict/RangeIndex v6、Block128 块压缩、增量 Schema。</span></span>
                 <span class="mono" style="margin-left:auto;color:var(--dim)">→</span>
               </a>
               <a class="card-link" href="./containers.html" style="display:flex;gap:16px;padding:18px 4px;border-bottom:1px solid var(--line);align-items:flex-start">
@@ -387,24 +573,24 @@
         </div>
         <div class="grid grid-2">
           <div class="panel panel-pad reveal">
-            <div class="small-head"><span class="h4">Galloping SkipTo · N = 100K</span><span class="tag tag-cyan">历史合成</span></div>
+            <div class="small-head"><span class="h4">Block128 倒排压缩 · 完整段 50K 文档</span><span class="tag tag-cyan">Ryzen 7 5700G</span></div>
             <div class="bar-chart is-in">
-              <div class="bar-row"><span class="bar-label">序号 +1 · 二分</span><span class="bar-track"><span class="bar-fill" style="--w:100%"></span></span><span class="bar-value">15.1 μs</span></div>
-              <div class="bar-row"><span class="bar-label">序号 +1 · galloping</span><span class="bar-track"><span class="bar-fill green" style="--w:27%"></span></span><span class="bar-value">4.1 μs</span></div>
-              <div class="bar-row"><span class="bar-label">Stride 16 · 二分</span><span class="bar-track"><span class="bar-fill" style="--w:100%"></span></span><span class="bar-value">167 μs</span></div>
-              <div class="bar-row"><span class="bar-label">Stride 16 · galloping</span><span class="bar-track"><span class="bar-fill green" style="--w:35%"></span></span><span class="bar-value">58 μs</span></div>
+              <div class="bar-row"><span class="bar-label">顺序 ID · Raw LE64</span><span class="bar-track"><span class="bar-fill red" style="--w:100%"></span></span><span class="bar-value">1,285 KB</span></div>
+              <div class="bar-row"><span class="bar-label">顺序 ID · Block128</span><span class="bar-track"><span class="bar-fill green" style="--w:10.6%"></span></span><span class="bar-value">136 KB (9.4×)</span></div>
+              <div class="bar-row"><span class="bar-label">Snowflake · Raw LE64</span><span class="bar-track"><span class="bar-fill red" style="--w:100%"></span></span><span class="bar-value">1,285 KB</span></div>
+              <div class="bar-row"><span class="bar-label">Snowflake · Block128</span><span class="bar-track"><span class="bar-fill green" style="--w:40%"></span></span><span class="bar-value">513 KB (2.5×)</span></div>
             </div>
-            <p class="tiny dim" style="margin-top:14px">每组以二分耗时为 100% 归一化。速度提升 3.7×（顺序）与 2.9×（跨步）；完整查询仍允许受控分配。</p>
+            <p class="tiny dim" style="margin-top:14px">显式 opt-in 开启，短链（&lt;128）自动保持 Raw；零拷贝 Skip Table + 惰性块解码，查询稳态 0 新增堆分配。</p>
           </div>
           <div class="panel panel-pad reveal reveal-delay-1">
-            <div class="small-head"><span class="h4">Wildcard 表示 · N = 100K</span><span class="tag tag-green">Roaring64 sidecar</span></div>
+            <div class="small-head"><span class="h4">Segment v6 热路径优化 · Ryzen 7 5700G</span><span class="tag tag-green">零装箱 + 池化</span></div>
             <div class="bar-chart is-in">
-              <div class="bar-row"><span class="bar-label">存储 · raw []EntryID</span><span class="bar-track"><span class="bar-fill red" style="--w:100%"></span></span><span class="bar-value">800 KB</span></div>
-              <div class="bar-row"><span class="bar-label">存储 · Roaring64</span><span class="bar-track"><span class="bar-fill green" style="--w:25%"></span></span><span class="bar-value">200 KB</span></div>
-              <div class="bar-row"><span class="bar-label">反序列化 · raw</span><span class="bar-track"><span class="bar-fill red" style="--w:100%"></span></span><span class="bar-value">76 μs</span></div>
-              <div class="bar-row"><span class="bar-label">反序列化 · Roaring</span><span class="bar-track"><span class="bar-fill green" style="--w:50%"></span></span><span class="bar-value">38 μs</span></div>
+              <div class="bar-row"><span class="bar-label">High-K · v5 基线</span><span class="bar-track"><span class="bar-fill red" style="--w:100%"></span></span><span class="bar-value">14.3 μs · 102 allocs</span></div>
+              <div class="bar-row"><span class="bar-label">High-K · v6 当前</span><span class="bar-track"><span class="bar-fill green" style="--w:44%"></span></span><span class="bar-value">6.3 μs · 25 allocs</span></div>
+              <div class="bar-row"><span class="bar-label">Top-K · v5 分配</span><span class="bar-track"><span class="bar-fill red" style="--w:100%"></span></span><span class="bar-value">832 B · 38 allocs</span></div>
+              <div class="bar-row"><span class="bar-label">Top-K · v6 当前</span><span class="bar-track"><span class="bar-fill green" style="--w:19%"></span></span><span class="bar-value">160 B · 2 allocs</span></div>
             </div>
-            <p class="tiny dim" style="margin-top:14px">可选 sidecar 优化；默认 wildcard 仍内嵌于 Segment，并支持零拷贝视图。</p>
+            <p class="tiny dim" style="margin-top:14px">通过值类型 QueryKey、池化 CursorSink 与单迭代器快路径，高 K 检索耗时减半、Top-K 分配降至 2 次/查询。</p>
           </div>
         </div>
       </div>
@@ -424,28 +610,33 @@
           </div>
           <div class="codeblock reveal reveal-delay-1">
             <div class="codeblock-head"><span class="lang">go</span><span>main.go</span><button class="copy-btn" type="button" data-copy>复制</button></div>
-<pre><code>fields := be_indexer.Schema{
+<pre><code>// 1. 定义 Schema
+fields := be_indexer.Schema{
     "age":  {IndexType: "ext_range", Encoder: "ext_range"},
     "city": {IndexType: "default"},
 }
 
+// 2. 建模规则（支持 >=/<=、Between、NotBetween 或 expr AST→DNF 编译）
 doc := be_indexer.NewDocument(1).AddConjunction(
     be_indexer.NewConjunction().
         Between("age", 18, 25).
         In("city", be_indexer.NewStrValues("beijing")),
 )
 
+// 3. 构建 Segment v6（可按需 opt-in 开启 Block128 块压缩）
 var buf bytes.Buffer
-_ = be_indexer.BuildSegment(&amp;buf, fields,
-    []*be_indexer.Document{doc}, be_indexer.BuildSegmentOptions{})
+_ = be_indexer.BuildSegment(&amp;buf, fields, []*be_indexer.Document{doc},
+    be_indexer.BuildSegmentOptions{
+        PostingEncoding: be_indexer.PostingEncodingBlock128,
+    })
 
+// 4. 零拷贝加载 + 带超时护栏查询
 reader, _ := be_indexer.NewSegmentReader(buf.Bytes())
-engine, _ := be_indexer.NewEngine(
-    fields, []*be_indexer.SegmentReader{reader})
+engine, _ := be_indexer.NewEngine(fields, []*be_indexer.SegmentReader{reader})
 
 res, _ := engine.Retrieve(be_indexer.Assignments{
     "age": []int{20}, "city": []string{"beijing"},
-}) // → DocID 1</code></pre>
+}, be_indexer.WithContext(ctx), be_indexer.WithMaxSteps(100_000)) // → DocID 1</code></pre>
           </div>
         </div>
       </div>
@@ -499,7 +690,7 @@ res, _ := engine.Retrieve(be_indexer.Assignments{
           <h4>原理</h4>
           <a href="./architecture.html#entryid">EntryID 编码</a>
           <a href="./architecture.html#kgroups">K-Groups 归并</a>
-          <a href="./architecture.html#segment">Segment v5</a>
+          <a href="./architecture.html#segment">Segment v6</a>
           <a href="./architecture.html#snapshot">full + delta</a>
         </div>
         <div class="footer-col">

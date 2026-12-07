@@ -6,17 +6,17 @@
 
 | 路径 | 内容 |
 |---|---|
-| `public/index.html` | 首页：定位、设计取舍、系统架构、性能摘要、快速开始 |
-| `public/architecture.html` | 架构：EntryID 位编码、K-Groups 归并、Segment v5、wildcard 零拷贝、full + delta |
-| `public/containers.html` | 索引容器：FlatDict、MPH、FST、AC、ext_range、proximitygeo |
-| `public/topk.html` | 精确 Top K：分数 sidecar、块上界、剪枝、延迟建堆、缺失分数 |
-| `public/performance.html` | 性能数据：内存、SkipTo、wildcard、容器查找、Top K、延迟建堆、复现命令 |
-| `public/start.html` | 快速上手：Schema、构建、查询、full + delta、发布、Holder、Top K |
+| `public/index.html` | 首页：定位、Segment v6 + Block128 优势、系统架构、广告双塔多路粗召→精排架构图、性能摘要、快速开始 |
+| `public/architecture.html` | 架构：EntryID v6 位编码、K-Groups 归并、Segment v6 与 Block128、全零拷贝边界、增量 Schema 与 Full 复用热更新 |
+| `public/containers.html` | 索引容器：FlatDict v6、MPH、FST、AC、ext_range (BEIRNG3 64-bit)、proximitygeo 与自描述倒排头 |
+| `public/topk.html` | 精确 Top K：分数 sidecar、v6 K-only 剪枝、Delta 优先预热、延迟建堆、缺失分数 |
+| `public/performance.html` | 性能数据：Block128 压缩实测、v6 热路径优化、内存、SkipTo、wildcard、容器查找、Top K、构建冷启动与复现命令 |
+| `public/start.html` | 快速上手：Schema、AST→DNF 编译、Block128 配置、full + delta、发布、Holder、Top K、Explain/GC、广告粗召最佳实践 |
 
 交互组件均在 `public/assets/site.js`：
 
 - K-Groups pivot / SkipTo 单步演示与自动播放
-- EntryID 64 位交互式位布局（K / index / sign / DocID / include）
+- EntryID v6 64 位交互式位布局（K / biasedDocID / index / include）
 - ext_range 区间 stabbing 演示
 - Aho-Corasick 状态扫描演示（`ushers`）
 - 滚动进度、TOC 高亮、代码复制、移动端导航

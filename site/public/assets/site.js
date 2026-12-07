@@ -278,7 +278,7 @@
           '<button class="btn btn-ghost btn-sm" type="button" data-merge-next>单步执行</button>' +
           '<button class="btn btn-ghost btn-sm" type="button" data-merge-play>自动播放</button>' +
           '<button class="btn btn-ghost btn-sm" type="button" data-merge-reset>重置</button>' +
-          '<span class="tiny dim mono">示意：EntryID 顺序按 K → index → sign → DocID</span>' +
+          '<span class="tiny dim mono">示意：Segment v6 EntryID 顺序按 K → biasedDocID → index → incl</span>' +
         '</div>');
 
     var stage = root.querySelector("[data-merge-stage]");
@@ -458,9 +458,8 @@
 
     function bitClass(bit) {
       if (bit >= 56) return "k";
-      if (bit >= 48) return "idx";
-      if (bit === 47) return "sign";
-      if (bit >= 4) return "doc";
+      if (bit >= 12) return "doc";
+      if (bit >= 4) return "idx";
       if (bit >= 1) return "res";
       return "inc";
     }
@@ -472,10 +471,11 @@
       var inc = incEl.checked;
       kEl.value = k; idxEl.value = idx; docEl.value = doc;
 
-      var abs = BigInt(Math.abs(doc));
-      var value = (BigInt(k) << 56n) | (BigInt(idx) << 48n);
-      if (doc < 0) value |= (1n << 47n);
-      value |= (abs << 4n);
+      // Segment v6 layout:
+      // [ K(8) | biasedDocID(44) | index(8) | reserved(3) | incl(1) ]
+      // biasedDocID = uint64(docID + MaxDocID) preserves signed DocID order.
+      var biased = BigInt(doc) + BigInt(MAX_DOC);
+      var value = (BigInt(k) << 56n) | (biased << 12n) | (BigInt(idx) << 4n);
       if (inc) value |= 1n;
 
       var cells = [];

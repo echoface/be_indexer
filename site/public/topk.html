@@ -124,7 +124,7 @@
 
         <section id="sidecar">
           <h2 class="h2">02 · 分数 sidecar：独立于 Segment 的不可变表</h2>
-          <p class="lead"><code>core.NewBlockMaxScoreTable(ids, scores)</code> 接受按 signed DocID 严格递增的并行数组。它复制输入，按 EntryID 的 DocID 编码顺序重排，然后建块上界与上界树。</p>
+          <p class="lead"><code>be_indexer.NewBlockMaxScoreTable(ids, scores)</code> 接受按 signed DocID 严格递增的并行数组。得益于 Segment v6 将保序 <code>biasedDocID</code> 置于 <code>conjIndex</code> 之上，输入本身天然同序（无需正负切分与逆序拷贝），剪枝只需在 K 组边界重启（最高减少 <strong>256×</strong> 重启次数）。</p>
 
           <div class="grid grid-2">
             <div class="panel panel-pad">
@@ -268,8 +268,8 @@ ranked, err := holder.RetrieveTopK(assignments, 100, nil)</code></pre>
             </div>
           </div>
 
-          <h3 class="h3">Composite 的共享堆</h3>
-          <p>full 和各 delta 流式写入同一个 collector。累计满 N 后统一建堆，后续层共享已经抬高的阈值。full 的 ChangedDocs、delta 的 DeletedDocs 和各 engine 的 liveDocs 在加入 collector 之前生效；旧版本或删除文档不会抬高阈值。</p>
+          <h3 class="h3">Composite 的共享堆（Delta 优先预热）</h3>
+          <p><code>CompositeEngine</code> 在 Top-K 模式下<strong>先扫描体积更小的 Delta 层</strong>，快速收集热更/新上架的高分文档以抬高堆阈值，再带着已经抬高的阈值去剪枝庞大的 Full 层。full 的 ChangedDocs、delta 的 DeletedDocs 和各 engine 的 liveDocs 在加入 collector 之前生效，且利用 v6 <code>DocNextEntryID</code> 对隐藏或不可竞争文档执行 Doc 级整组跳过。</p>
 
           <div class="formula">Result = (FullResult − ChangedDocs) ∪ (可见 DeltaResults − DeletedDocs)</div>
 
@@ -344,7 +344,7 @@ ranked := collector.Scored() // 独立拥有的排序结果</code></pre>
               <div class="bar-row"><span class="bar-label">0.1% · block_max</span><span class="bar-track"><span class="bar-fill green" style="--w:14%"></span></span><span class="bar-value">37</span></div>
             </div>
           </div>
-          <p class="tiny dim" style="margin-top:10px">宽查询随机分数时，Top 10 的布尔匹配回调从 100,000 次降至 107 次；0.1% 命中率下，原有布尔 pivot 已能跨越大量文档，收益显著收窄。所有用例均为 38 allocs/op、约 832 B/op，来自查询初始化；分数查找和 collector 热路径无新增分配。</p>
+          <p class="tiny dim" style="margin-top:10px">宽查询随机分数时，Top 10 的布尔匹配回调从 100,000 次降至 107 次；0.1% 命中率下，原有布尔 pivot 已能跨越大量文档，收益显著收窄。Segment v6 引入零装箱 <code>QueryKey</code> 与池化 <code>CursorSink</code> 后，全量 Top-K 用例稳态分配已从 v5 的 <code>832 B/op · 38 allocs/op</code> 降至 <strong><code>160 B/op · 2 allocs/op</code></strong>（Ryzen 7 5700G 实测，且开启 Block128 后 0 新增分配）。</p>
         </section>
 
         <section id="paths">
@@ -380,7 +380,7 @@ ranked := collector.Scored() // 独立拥有的排序结果</code></pre>
     <div class="container">
       <div class="footer-main">
         <div class="footer-brand"><a class="brand" href="./index.html"><svg class="brand-mark" viewBox="0 0 32 32" fill="none" aria-hidden="true"><rect x="1.25" y="1.25" width="29.5" height="29.5" rx="8" stroke="#c9bfae" stroke-width="1.5"/><path d="M9 10.5h7.5M9 16h13M9 21.5h5.5" stroke="#7a7164" stroke-width="1.6" stroke-linecap="round"/><circle cx="22.5" cy="10.5" r="2.1" fill="#9a3412"/><circle cx="26.5" cy="21.5" r="2.1" fill="#1f4e79"/></svg><span class="brand-name">be<span>_</span>indexer</span></a><p>高性能布尔表达式索引 SDK。离线编译规则，在线只读归并。</p><div class="chips" style="margin-top:14px"><span class="chip">Go</span><span class="chip">MIT</span><span class="chip">mmap</span></div></div>
-        <div class="footer-col"><h4>原理</h4><a href="./architecture.html#entryid">EntryID 编码</a><a href="./architecture.html#kgroups">K-Groups 归并</a><a href="./architecture.html#segment">Segment v5</a><a href="./architecture.html#snapshot">full + delta</a></div>
+        <div class="footer-col"><h4>原理</h4><a href="./architecture.html#entryid">EntryID v6 编码</a><a href="./architecture.html#kgroups">K-Groups 归并</a><a href="./architecture.html#segment">Segment v6</a><a href="./architecture.html#snapshot">full + delta</a></div>
         <div class="footer-col"><h4>深入</h4><a href="./containers.html">索引容器</a><a href="./topk.html">精确 Top K</a><a href="./performance.html">性能数据</a><a href="./start.html">快速上手</a></div>
         <div class="footer-col"><h4>资源</h4><a href="https://github.com/echoface/be_indexer" target="_blank" rel="noopener">GitHub</a><a href="https://github.com/echoface/be_indexer/blob/main/docs/README.md" target="_blank" rel="noopener">文档索引</a><a href="https://github.com/echoface/be_indexer/blob/main/README.md" target="_blank" rel="noopener">README</a><a href="https://github.com/echoface/be_indexer/blob/main/LICENSE" target="_blank" rel="noopener">License</a></div>
       </div>

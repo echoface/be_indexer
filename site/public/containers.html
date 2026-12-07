@@ -49,7 +49,7 @@
         <div>
           <span class="eyebrow"><span class="dot"></span> Pluggable field indexes</span>
           <h1 class="h1">同一个倒排，<br><span class="grad-text">不同的入口。</span></h1>
-          <p class="lede">每个容器最终都指向 8 字节对齐的 <code>FlatPostingList</code>；差别只在“term 如何解析到 posting 偏移”。索引类型与值编码是两个正交轴，可以独立选择。</p>
+          <p class="lede">每个容器最终都指向 8 字节对齐的自描述倒排块（默认 Raw LE64，可选 Block128 块压缩，全 5 容器无缝透明支持）；差别只在“term 如何解析到 posting 偏移”。索引类型与值编码是两个正交轴，可以独立选择。</p>
           <div class="chips">
             <span class="tag tag-cyan">FlatDict</span>
             <span class="tag tag-indigo">MPH</span>
@@ -111,20 +111,20 @@
                 <text x="80" y="74" class="t" text-anchor="middle">Count</text>
                 <text x="80" y="91" class="tm" text-anchor="middle">u32 LE</text>
                 <rect x="120" y="52" width="80" height="52" rx="6" class="box box-a"/>
-                <text x="160" y="74" class="t" text-anchor="middle">Pad</text>
-                <text x="160" y="91" class="tm" text-anchor="middle">u32 = 0</text>
+                <text x="160" y="74" class="t" text-anchor="middle">Flags</text>
+                <text x="160" y="91" class="tm" text-anchor="middle">0=Raw 1=B128</text>
                 <rect x="200" y="52" width="360" height="52" rx="6" class="box box-i"/>
-                <text x="380" y="74" class="t" text-anchor="middle">EntryID × Count</text>
-                <text x="380" y="91" class="tm" text-anchor="middle">u64 LE · 8-byte aligned · ascending</text>
+                <text x="380" y="74" class="t" text-anchor="middle">Raw EntryID[] 或 Block128 + Skip Table</text>
+                <text x="380" y="91" class="tm" text-anchor="middle">8-byte aligned · ascending · self-describing</text>
                 <rect x="560" y="52" width="150" height="52" rx="6" class="box"/>
-                <text x="635" y="74" class="t" text-anchor="middle">posting block</text>
-                <text x="635" y="91" class="tm" text-anchor="middle">mmap view</text>
+                <text x="635" y="74" class="t" text-anchor="middle">CursorSink</text>
+                <text x="635" y="91" class="tm" text-anchor="middle">pooled zero-alloc</text>
                 <path d="M710 78h50" class="line" marker-end="url(#ar5)"/>
                 <rect x="760" y="52" width="180" height="52" rx="6" class="box box-g"/>
                 <text x="850" y="74" class="t" text-anchor="middle">FieldCursor</text>
                 <text x="850" y="91" class="tm" text-anchor="middle">lazy merge · SkipTo</text>
-                <text x="40" y="145" class="ts">Pad 的唯一职责是让 EntryID 数组从 8B 边界开始；Count 让 cursor 不必再读 header。</text>
-                <text x="40" y="166" class="tm">0 ───────── 4 ───────── 8 ───────────────────────── 8 + 8·Count bytes</text>
+                <text x="40" y="145" class="ts">Flags=0 为零解码平面数组；Flags=1 为 Block128（长度≥128 自动启用，含零拷贝 Skip Table 与惰性解压）。</text>
+                <text x="40" y="166" class="tm">0 ───────── 4 ───────── 8 ───────────────────────── Raw / Block128 payload (8B aligned)</text>
                 <path d="M8 132h964" class="line dash"/>
                 <text x="40" y="200" class="tc">zero-copy on aligned little-endian hosts</text>
                 <text x="560" y="200" class="ts">big-endian / unaligned → explicit decode</text>
@@ -188,7 +188,7 @@
                 <defs><marker id="ar6" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#8a8175"/></marker></defs>
               </svg>
             </div>
-            <figcaption class="figure-caption">Item 自带 <code>PostingCount</code>，cursor 构造无需再读 posting header。词条元数据会解码到 heap，因此整体 Reader 不是零拷贝。</figcaption>
+            <figcaption class="figure-caption">Segment v6 中 <code>items</code> 数组从 8B 对齐偏移起始，小端对齐 mmap 主机上通过 <code>unsafe.Slice</code> 直接零拷贝借用（0 堆分配），并配合 <code>FindString</code> 实现零拷贝查找。</figcaption>
           </div>
 
           <div class="grid grid-2">
@@ -417,12 +417,12 @@
 
           <div class="grid grid-2">
             <div class="panel panel-pad">
-              <div class="small-head"><span class="h4">点索引</span><span class="tag tag-cyan">P distinct keys</span></div>
-              <p class="small muted">升序 <code>int64</code> key 数组 + 并行 posting offset，无分配二分。等值、IN 走这里。</p>
+              <div class="small-head"><span class="h4">点索引（BEIRNG3）</span><span class="tag tag-cyan">P distinct keys · 64-bit</span></div>
+              <p class="small muted">升序 <code>int64</code> key 数组 + 64 位 <code>uint64</code> posting offset，小端对齐零拷贝映射。支持 <code>=</code>、<code>IN</code> 及查询期多点切片。</p>
             </div>
             <div class="panel panel-pad">
-              <div class="small-head"><span class="h4">线段树</span><span class="tag tag-green">m endpoints</span></div>
-              <p class="small muted">只对真正的区间端点建树；每节点 24 字节：<code>split i64 | left i32 | right i32 | postOff u32</code>。查询点沿一条路径下推。</p>
+              <div class="small-head"><span class="h4">线段树（BEIRNG3）</span><span class="tag tag-green">m endpoints · 64-bit</span></div>
+              <p class="small muted">24 字节无 padding 8B 对齐节点：<code>split i64 | postOff u64 | left i32 | right i32</code>（消除 4 GiB 限制），完整支持 <code>&gt;</code>/<code>&gt;=</code>/<code>&lt;</code>/<code>&lt;=</code>/<code>Between</code>/<code>NotBetween</code> 与 Block128 倒排压缩。</p>
             </div>
           </div>
           <p class="tiny dim">复杂度：点 <code>O(log P)</code>，树 <code>O(log m)</code>，posting 扫描 <code>O(posting length)</code>，构建 <code>O((P+m) log(P+m))</code>。空字段可省略 block。</p>
@@ -508,7 +508,7 @@ func (r *myReader) Validate(ctx segment.BlockContext) error {
     <div class="container">
       <div class="footer-main">
         <div class="footer-brand"><a class="brand" href="./index.html"><svg class="brand-mark" viewBox="0 0 32 32" fill="none" aria-hidden="true"><rect x="1.25" y="1.25" width="29.5" height="29.5" rx="8" stroke="#c9bfae" stroke-width="1.5"/><path d="M9 10.5h7.5M9 16h13M9 21.5h5.5" stroke="#7a7164" stroke-width="1.6" stroke-linecap="round"/><circle cx="22.5" cy="10.5" r="2.1" fill="#9a3412"/><circle cx="26.5" cy="21.5" r="2.1" fill="#1f4e79"/></svg><span class="brand-name">be<span>_</span>indexer</span></a><p>高性能布尔表达式索引 SDK。离线编译规则，在线只读归并。</p><div class="chips" style="margin-top:14px"><span class="chip">Go</span><span class="chip">MIT</span><span class="chip">mmap</span></div></div>
-        <div class="footer-col"><h4>原理</h4><a href="./architecture.html#entryid">EntryID 编码</a><a href="./architecture.html#kgroups">K-Groups 归并</a><a href="./architecture.html#segment">Segment v5</a><a href="./architecture.html#snapshot">full + delta</a></div>
+        <div class="footer-col"><h4>原理</h4><a href="./architecture.html#entryid">EntryID v6 编码</a><a href="./architecture.html#kgroups">K-Groups 归并</a><a href="./architecture.html#segment">Segment v6</a><a href="./architecture.html#snapshot">full + delta</a></div>
         <div class="footer-col"><h4>深入</h4><a href="./containers.html">索引容器</a><a href="./topk.html">精确 Top K</a><a href="./performance.html">性能数据</a><a href="./start.html">快速上手</a></div>
         <div class="footer-col"><h4>资源</h4><a href="https://github.com/echoface/be_indexer" target="_blank" rel="noopener">GitHub</a><a href="https://github.com/echoface/be_indexer/blob/main/docs/README.md" target="_blank" rel="noopener">文档索引</a><a href="https://github.com/echoface/be_indexer/blob/main/README.md" target="_blank" rel="noopener">README</a><a href="https://github.com/echoface/be_indexer/blob/main/LICENSE" target="_blank" rel="noopener">License</a></div>
       </div>

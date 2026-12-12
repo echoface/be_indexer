@@ -1,4 +1,40 @@
+# 依赖
 node_modules/
+.pnpm-store/
+.npm/
+.yarn/
+
+# Wrangler / Cloudflare 本地状态与构建产物
 .wrangler/
 .dev.vars
+.dev.vars.*
+!.dev.vars.example
+.env
+.env.*
+!.env.example
+
+# 构建输出（站点当前零构建，保留以防后续接入构建工具）
+dist/
+build/
+out/
+.cache/
+coverage/
+
+# 日志
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# 编辑器 / 操作系统
 .DS_Store
+Thumbs.db
+Desktop.ini
+._*
+*.swp
+*.swo
+*~
+.vscode/
+.idea/
+.history/

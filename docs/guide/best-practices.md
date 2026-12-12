@@ -13,7 +13,7 @@
 7. [加载与热更新](#7-加载与热更新)
 8. [在线查询](#8-在线查询)
 9. [容量与性能](#9-容量与性能)
-10. [索引合并与全量发布评估](#10-索引合并与全量发布评估)
+10. [全量/增量重建与 GC 调度（调用方自定策略）](#10-全量增量重建与-gc-调度调用方自定策略)
 11. [可观测性与验证](#11-可观测性与验证)
 12. [反模式](#12-反模式)
 
@@ -26,7 +26,7 @@
 | 场景 | 推荐路径 | 关键 API |
 |:-----|:---------|:---------|
 | 规则量小、可接受停机重建、单进程嵌入 | 单段/多段直连 | `BuildSegment` / `BuildSegments` → `NewSegmentReader` / `OpenSegmentFile` → `NewEngine` |
-| 生产在线服务、需要不停机更新、多版本规则 | Full + Delta + Manifest + Holder | `NewFullIndexBuilder` / `NewDeltaIndexBuilder` → `NewSnapshotManifest` → `PublishManifest` → `NewIndexHolder` |
+| 生产在线服务、需要不停机更新、多版本规则 | Full + Delta + Publish + Holder | `NewFullIndexBuilder` / `NewDeltaIndexBuilder` → `Publish` / `Rollback` → `NewIndexHolder` |
 
 只要满足下面任意一条，就应该走第二条路径：
 
@@ -52,7 +52,7 @@
 // 规则：18 <= age <= 25 AND city = "beijing"
 doc := be_indexer.NewDocument(1).AddConjunction(
     be_indexer.NewConjunction().Between("age", 18, 25).
-        In("city", be_indexer.NewStrValues("beijing")),
+        In("city", "beijing"),
 )
 // K = 2：查询必须同时提供 age 和 city，否则该 Conjunction 不可能命中
 ```
@@ -65,11 +65,11 @@ doc := be_indexer.NewDocument(1).AddConjunction(
 
 ```go
 // 错误：同一字段两个 Include
-conj.In("city", be_indexer.NewStrValues("bj")).
-     In("city", be_indexer.NewStrValues("sh"))
+conj.In("city", "bj").
+     In("city", "sh")
 
 // 正确：多个等值放进一个 Constraint（取值之间是 OR）
-conj.In("city", be_indexer.NewStrValues("bj", "sh"))
+conj.In("city", "bj", "sh")
 
 // 错误：同字段区间叠加
 conj.GreaterThan("age", 18).LessThan("age", 35)
@@ -77,6 +77,8 @@ conj.GreaterThan("age", 18).LessThan("age", 35)
 // 正确：合并为一个闭区间
 conj.Between("age", 19, 34) // 整数上的 age > 18 AND age < 35
 ```
+
+- **空约束都会在构建/`ExplainDocument`/`expr.Compile` 时返回 `ErrEmptyConstraint`**：包含空切片、`""`/非法 UTF-8 的 `ac_matcher` 模式串（无论是 `Include` 还是 `Exclude`）。如果某条规则需要“无某字段限制”，请直接省略该字段，不要塞入空列表。
 
 同一字段可以有多个 Exclude（任意命中即 veto）。
 
@@ -88,7 +90,7 @@ conj.Between("age", 19, 34) // 整数上的 age > 18 AND age < 35
 ```go
 // 全局兜底规则：除 city 命中 "rural" 外一律命中
 global := be_indexer.NewDocument(2).AddConjunction(
-    be_indexer.NewConjunction().NotIn("city", be_indexer.NewStrValues("rural")),
+    be_indexer.NewConjunction().NotIn("city", "rural"),
 )
 
 // 无条件命中的默认规则
@@ -107,7 +109,7 @@ fallback := be_indexer.NewDocument(3).AddConjunction(be_indexer.NewConjunction()
 ### 2.5 DocID 与 Version 的业务映射
 
 - `DocID` 是规则的主键，由业务 ID 稳定映射得到，**更新用同 DocID + 新 Version，不要换新 DocID**；删除用 Delete tombstone。
-- `Mutation.Version` 必须在同一 DocID 上单调递增，它是“最后写入获胜”的唯一依据；同 Version 时 Delete 优先。
+- `Mutation.Version` 应在同 DocID 上单调递增；若同批 delta 内出现相同 `Version`，**按到达顺序后到者胜**（适合 `Version=0` 的流式推送）。
 
 ---
 
@@ -125,12 +127,12 @@ fallback := be_indexer.NewDocument(3).AddConjunction(be_indexer.NewConjunction()
 | 超大且带前后缀结构的 key（URL、路径） | `fst_dict` | `default` |
 | 在一段文本里筛多个关键词 | `ac_matcher` | `ac_matcher` |
 | 数值区间（`>`、`<`、`Between`） | `ext_range` | `ext_range` |
-| 经纬度半径覆盖 | `default` | `proximitygeo` |
+| 经纬度半径覆盖 | `default` | `proximitygeo`（内置 [`container/geo`](../../container/geo/encoder.go)） |
 
 选择要点：
 
 - 没有明确理由时用 `default`：无外部依赖、可枚举、缓存友好。
-- `mph_dict` / `fst_dict` 依赖包级 `init()` 注册，使用时需要 side-effect import 对应容器包，否则构造 engine 时会报“unknown index kind”。
+- `mph_dict` / `fst_dict` / `proximitygeo` 依赖包级 `init()` 注册，使用时需要 side-effect import 对应内置容器/编码器包，否则构造 engine 时会报“unknown index kind” / “unknown container”。自定义容器与 `ExplainDocument` 扩展契约见 [扩展指南](extensions.md)。
 - **Schema 是索引身份的一部分（`schemaHash`）。** 改字段名、`IndexType`、`Encoder` 都必须重新全量构建；delta 只能追加在同一 schema 下，否则 `OpenIndex` 会以 schema hash mismatch 拒绝加载。
 
 ```go
@@ -206,55 +208,60 @@ d, err := be_indexer.NewDeltaIndexBuilder(be_indexer.DeltaIndexBuildOptions{
     FromWatermarkExclusive: 100,
     ToWatermarkInclusive:   110,
     Fields:                 fields,
-    MaxMutations:           1_000_000, // 防止把批量导入误当增量
-    FailMode:               builder.FailFast,
+    MaxChangedDocs:         1_000_000, // 限制去重后的变更 DocID 数，超过返回 ErrTooManyChangedDocs
+    FailMode:               be_indexer.FailFast,
 })
 if err != nil { return err }
 defer d.Close()
 
-d.AddMutation(be_indexer.Mutation{
-    DocID: 7, Version: 3, Op: builder.MutationUpsert, Document: doc,
+_ = d.AddMutation(be_indexer.Mutation{
+    DocID: 7, Version: 3, Op: be_indexer.MutationUpsert, Document: doc,
 })
-d.AddMutation(be_indexer.Mutation{
-    DocID: 8, Version: 4, Op: builder.MutationDelete,
+_ = d.AddMutation(be_indexer.Mutation{
+    DocID: 8, Version: 4, Op: be_indexer.MutationDelete,
 })
 deltaDesc, err := d.Build() // 空 delta 合法，会产出空的 changed/deleted sidecar
 ```
 
 实践建议：
 
-- **Delta 在内存中累积到 `Build` 才按 DocID 选取最高版本**。设置 `MaxMutations` 上限，并通过适当频率的全量重建限制累计变更规模；大批量改动应走全量重建。
-- `Version` 单调递增；`upsert` 覆盖旧版本，`delete` 生成 tombstone，`delete` 后再 `upsert` 更高版本等于“重建”，无需特殊处理。
+- **`DeltaIndexBuilder` 在 `AddMutation` 阶段原地按 `DocID` 压缩**（被覆盖的旧文档可立即被 GC），并立即完成校验和试编码、`FailSkip` 跳过记录不会误删批内已有合法版本。设置 `MaxChangedDocs` 上限（超限返回 `ErrTooManyChangedDocs`），通过定期全量重建控制累计 delta 规模。
+- `Version` 单调递增；同版本时后到达的突变胜出；`upsert` 覆盖旧版本，`delete` 生成 tombstone，`delete` 后再 `upsert` 等于“重建”。
 - 底层支持一个 Manifest 引用多个连续 delta，loader 用后续 delta 的 `changed_docs` 屏蔽旧版本；业务推荐在发布前整理为一个累计 delta，控制查询和版本管理成本。
 - Delta 与 Full 必须使用同一份 `Fields`。
 
 ---
 
-## 6. 快照发布
+## 6. 快照发布、回滚与垃圾回收
 
-发布是把 full 和 delta 的描述符组合成一个不可变快照，并原子更新 `CURRENT`。推荐每个快照引用一个 full 和一个累计 delta；尚无增量时可以只引用 full。
+发布是把 full 和 delta 的描述符组合成不可变快照，并在 `PUBLISH.lock` 互斥保护下校验构件完整性、写入 `manifests/manifest-XXXXXX.json` 并原子更新 `CURRENT`。推荐每个快照引用一个 full 和一个累计 delta；尚无增量时可以只引用 full。
 
 ```go
-m, err := be_indexer.NewSnapshotManifest(be_indexer.SnapshotManifestRequest{
+// 写入 manifests/manifest-202407010001.json，校验所有构件并原子切换 CURRENT
+m, err := be_indexer.Publish("/data/index", be_indexer.PublishRequest{
     IndexName:  "targeting",
     Generation: 202407010001,
     Fields:     fields,
     Full:       fullDesc,
     Deltas:     []be_indexer.DeltaIndexDescriptor{deltaDesc},
 })
-if err != nil { return err } // 校验 watermark 连续性、路径安全、描述符完整性
+if err != nil { return err }
 
-// 写入 manifests/<name> 并把 CURRENT 原子切换到它
-err = be_indexer.PublishManifest("/data/index", "manifest-202407010001.json", m)
+// 若新代出现业务异常，可原子回滚到历史仍完整的 generation
+_, err = be_indexer.Rollback("/data/index", 202407010000)
+
+// 定期回收无引用过期产物（fail-closed：遇损坏 manifest 报错中止，跳过持 .build.lock 的活跃构建）
+_, err = be_indexer.CollectGarbage("/data/index", be_indexer.GCOptions{
+    KeepManifests: 3,
+})
 ```
 
 必须遵守的约束：
 
 - **watermark 必须连续**：`Full.SnapshotWatermark → delta[0].From → delta[0].To → delta[1].From → …`，`Manifest.Validate` 会强制校验，不允许断档。
-- **同名 manifest 不可覆盖**（返回 `ErrManifestExists`）。每代用新文件名；`CURRENT` 通过临时文件 + rename 原子切换。
-- `NewSnapshotManifest` 会补齐默认 `FormatVersion` / `PostingEncoding` 并做整体校验，不要手写 `Manifest` 结构体。
-- 发布链路（上传、分发、回滚选择）属于业务基础设施；库只产出可校验的描述符，不做复制。
-- 回滚 = 把 `CURRENT` 指回旧 manifest（`PublishCurrent`），因为代目录和 manifest 都不可变。
+- **同名 manifest 不可覆盖**（返回 `ErrManifestExists`）；`Publish`、`Rollback`、`CollectGarbage` 均通过 `PUBLISH.lock` 互斥，活跃构建持有 `.build.lock` 避免在途构建被误删。
+- 若使用进阶 `builder.NewSnapshotManifest` / `manifest.PublishManifest`，须自行负责构件校验顺序与 `Manifest.Validate`；常规业务统一使用 `be_indexer.Publish`。
+- 回滚 = `be_indexer.Rollback(root, prevGeneration)`，内部确认历史 manifest 与其 full/delta 构件完整后再原子切换 `CURRENT`。
 
 ---
 
@@ -289,10 +296,10 @@ res, err := holder.Retrieve(be_indexer.Assignments{"age": []int{20}})
 ```
 
 - 每进程持有一个 `Holder` 单例即可；引擎与快照不可变，`Retrieve` 并发安全。
-- `Reload` 先完整加载并校验新快照，成功后才发布；失败时旧快照继续服务。`CURRENT` 未变化时 `Reload` 是 no-op，不会重复 mmap。
+- `Reload` 先完整加载并校验新快照，成功后才发布；失败时旧快照继续服务。`CURRENT` 未变化时 `Reload` 是 no-op，不会重复 mmap；遇到并发 GC 窗口 `ENOENT` 时自动重读一次 `CURRENT` 重试。
 - 旧快照按引用计数回收：`Reload` 后仍在执行的查询会继续持有旧 mmap，最后一个查询结束后才 unmap。
 - 不要跨 `Reload` 持有 `UnsafeCurrent()` 返回的引擎（仅供诊断）；查询请走 `Retrieve` / `RetrieveWithCollector`。
-- 进程退出调用 `holder.Close()`。
+- 进程退出调用 `holder.Close()`（关闭后返回 `ErrHolderClosed`）；若直接使用 `SegmentReader` 或 `Engine`，必须在所有并发查询结束后显式调用 `Close()`（库不依赖 GC finalizer）。
 
 ---
 
@@ -311,16 +318,20 @@ queries := be_indexer.Assignments{
 res, err := engine.Retrieve(queries)
 ```
 
-也可以用 `NewIntValues` / `NewStrValues` 等显式构造。同一个字段沿用同一 Encoder 语义，不要混用类型。
+可直接传原生切片或标量值（从 JSON 解析 `Assignments` 时务必使用 `json.Decoder.UseNumber()`，避免 64 位整数经 `float64` 丢失超过 `2^53-1` 的精度）。同一个字段沿用同一 Encoder 语义，不要混用类型。
 
 ### 8.2 未知字段与错误处理
 
 - **不在 schema 里的查询字段会被静默忽略**，这不会报错。业务侧应在查询入口按 schema 白名单过滤，避免上游字段名拼错导致“静默漏召回”。
-- 默认 lenient：已知字段的编码失败（如把 `"abc"` 传给 number encoder）会被跳过（可能漏掉 Include，也可能绕过 Exclude）。建议通过同时实现 `RetrieveObserver` 和 `FieldErrorObserver` 的 observer 上报 `OnFieldError`，把它和真正的“无匹配”区分开。
-- 数据质量要求高时用 `WithStrictQuery()`：任一字段编码/容器查找失败即整体返回错误，而不是静默不命中。
+- **查询默认 fail-fast**：已知字段赋值编码失败（如把 `"abc"` 传给 number encoder、超过 `2^53-1` 的 JSON `float64`、非法经纬度）或容器 `MatchQuery` 出错会立即返回错误，避免违约放行 `Exclude` 或掩盖数据/配置 Bug。
+- 仅当明确接受“跳过脏赋值字段”并已确认不会放行关键 `Exclude` 约束时，才显式传入 `WithSkipInvalidFields()`，配合同时实现 `RetrieveObserver` 与 `FieldErrorObserver` 的 observer 记录 `OnFieldError`（容器 `MatchQuery` 错误在任何模式下都不会跳过）。
 
 ```go
-res, err := engine.Retrieve(queries, be_indexer.WithStrictQuery())
+// 如需显式跳过坏请求字段（风险：会绕过该字段的 Exclude 约束）：
+res, err := engine.Retrieve(queries,
+    be_indexer.WithSkipInvalidFields(),
+    be_indexer.WithObserver(myFieldErrObserver),
+)
 ```
 
 ### 8.3 结果与内存复用
@@ -337,7 +348,7 @@ collector.Bitmap().ForEach(func(id be_indexer.DocID) { /* ... */ })
 
 - `Bitmap()` 是借用视图，与 collector 共享存储，Reset/后续查询会修改它。需要长期持有时调用 `collector.Bitmap().Clone()`。
 - 普通自定义 collector 每次查询收到唯一、可见的 DocID，顺序未指定。`CollectStop` 会停止整个 full/delta 查询；返回 error 时 collector 可能含部分结果。
-- 只有能自行处理重复且不额外消耗配额的 collector 才应返回 `AcceptsDuplicates() == true`。该能力与 `CompetitiveCollector` 分数剪枝独立。
+- 只有能自行处理重复且不额外消耗配额的 collector 才应返回 `AcceptsDuplicates() == true`。Top-K 分数剪枝能力由内部 `internal/scoreprune` 契约提供，业务如需排名检索直接使用 `NewTopKCollector` 与 `NewScoreTable` / `RetrieveTopK`。
 
 ### 8.4 并发
 
@@ -359,45 +370,35 @@ collector.Bitmap().ForEach(func(id be_indexer.DocID) { /* ... */ })
 
 ---
 
-## 10. 索引合并与全量发布评估
+## 10. 全量/增量重建与 GC 调度（调用方自定策略）
 
-根包的 [`api_maintenance.go`](../../api_maintenance.go) **只给业务提供评估参考**：根据索引规模、变更比例和可选运行指标，判断是否值得合并 delta，或重新构建并发布 full。调用后只得到建议和触发原因；数据读取、索引构建、发布和 Reload 由业务安排。
-
-推荐在业务构建任务中按需调用；已有固定全量发布周期的业务也可以不用此功能。下例读取当前 Manifest 并返回建议，由调用方决定是否安排任务：
+基础库本身**不替业务制定阈值或调度策略**，而是通过无阈值的事实接口 `Manifest.Stats()`（返回 `ManifestStats`）以及 `Holder.Manifest()` / `Holder.Generation()` 暴露当前线上代统计数据，由调用方结合自己的 QPS、P99 监控和构建SLA 决定何时合入 delta 或触发全量重建。
 
 ```go
-package example
+func maybeScheduleRebuild(holder *be_indexer.IndexHolder, root string, fullBuiltAt time.Time) {
+	stats := holder.Manifest().Stats()
 
-import (
-    be "github.com/echoface/be_indexer"
-    "github.com/echoface/be_indexer/loader"
-)
+	// 示例策略（阈值完全由业务自己按 SLA 设定，不是库内置约束）：
+	needFull := time.Since(fullBuiltAt) > 24*time.Hour ||
+		stats.DeltaBytes > stats.FullBytes/4 ||
+		(stats.ChangedDocs > 0 && float64(stats.DeletedDocs)/float64(stats.ChangedDocs) > 0.25)
+	if needFull {
+		// 1. 从权威数据源按统一 watermark 用 NewFullIndexBuilder 构建新 full
+		// 2. 用 NewDeltaIndexBuilder 补齐构建窗口内的最新变更
+		// 3. be_indexer.Publish(root, ...) 原子切换并通知线上 holder.Reload()
+		// 4. be_indexer.CollectGarbage(root, be_indexer.GCOptions{KeepManifests: 3})
+		return
+	}
 
-func EvaluateIndexMaintenance(root string) (be.IndexMaintenanceRecommendation, error) {
-    m, err := loader.ReadCurrentManifest(root)
-    if err != nil {
-        return be.IndexMaintenanceRecommendation{}, err
-    }
-    return be.EvaluateIndexMaintenance(m, be.IndexMaintenanceOptions{}), nil
+	if stats.DeltaSegmentCount > 16 {
+		// 将自 Full 截止 watermark 起的累计 Mutation 重建为紧凑的单份 delta 再 Publish 替换旧 delta
+	}
 }
 ```
 
-| 返回建议 | 含义 | 业务可安排的操作 |
-| :--- | :--- | :--- |
-| `none` | 没有触发配置的阈值 | 保持当前发布计划 |
-| `minor` | delta 的段数、占比或查询延迟增幅超过阈值 | 评估是否从变更数据重新构建一个累计 delta，替换旧 delta |
-| `major` | 变更占比、删除占比、delta 字节占比或距 full 构建完成的时长超过阈值 | 评估是否从权威数据源重新构建并发布 full |
-
-例如，一个 delta 内有 17 个 segment，且没有触发 major 条件时，默认返回 `minor`，原因是段数大于 16。**一个 delta 不等于一个 segment**，所以推荐一个 full + 一个 delta 与段数评估并不矛盾。阈值只供参考：合并不会必然减少不同 Document 的数量，也不保证查询延迟下降，应结合实际构建成本和查询性能决定。
-
-业务根据所选任务准备构建输入：
-
-- **合并/重建 delta**：取得当前 full 数据截止位置之后的累计 Mutation，交给 `NewDeltaIndexBuilder`；构建器按 DocID 选最高版本，并保留最终删除状态以屏蔽 full 中的旧 Document。构建器接收 Mutation，不直接合并旧 segment 文件。
-- **全量重建**：从权威数据源取得某一确定数据截止位置的全部有效 Document，交给 `NewFullIndexBuilder`；构建期间产生的新变更，应作为新 full 截止位置之后的累计 delta 接续发布。
-
-构建完成后，用 `NewSnapshotManifest` 组合对应的 full/delta 描述符，再 `PublishManifest` 原子更新 `CURRENT`，由服务调用 `holder.Reload()` 加载。full/delta 目录和 Manifest 都使用新版本，不原地修改线上文件。
-
-`IndexMaintenanceRuntimeObservation.TimeSinceFullBuild` 的精确定义是 **评估时间减去当前 full 构建完成时间**，例如业务记录 `fullBuiltAt`，评估时传 `time.Since(fullBuiltAt)`。它不是进程运行时长，也不是最近一次 delta 发布后的时长；库不会从 Manifest 自动推算。P99 同样由业务采集并传入。默认 `IndexMaintenanceOptions{}` 不提供这些运行指标，因此示例只根据 Manifest 统计评估。默认阈值、计数和比例的边界见 [API 参考](api-reference.md#索引合并与全量发布评估)。
+- **合并/重建 delta**：取得当前 full 截止 watermark 之后的累计 Mutation，交给 `NewDeltaIndexBuilder`；构建器在内存中按 `DocID` 压缩并生成紧凑 segment 与 `changed_docs.bin`/`deleted_docs.bin` sidecar。
+- **全量重建**：从权威数据源取得确定 watermark 的全部有效规则交给 `NewFullIndexBuilder`；再用紧随该 watermark 的累计 delta 覆盖构建窗口变更后一起 `Publish`。
+- **定期 GC**：所有发布任务统一走 `Publish` / `Rollback`，后台定期执行 `CollectGarbage` 清理未引用旧代（持 `.build.lock` 的活跃构建不会被误删）。
 
 ---
 
@@ -409,7 +410,7 @@ func EvaluateIndexMaintenance(root string) (be.IndexMaintenanceRecommendation, e
 res, err := engine.Retrieve(queries, be_indexer.WithObserver(myObserver))
 ```
 
-`RetrieveObserver` 提供 `OnRetrieveStart` / `OnRetrieveEnd` / `OnConjunctionMatch` / `OnExcludeSkip` / `OnCursorInit`；实现 `core.FieldErrorObserver` 还能收到 `OnFieldError`。建议至少采集：命中数、耗时、被跳过的字段错误数、exclude skip 次数。
+`RetrieveObserver` 提供 `OnRetrieveStart` / `OnRetrieveEnd` / `OnConjunctionMatch` / `OnExcludeSkip` / `OnCursorInit`；配合 `WithSkipInvalidFields()` 使用时，实现 `core.FieldErrorObserver` 还能收到 `OnFieldError`。建议至少采集：命中数、耗时、跳过错误字段数、exclude skip 次数。
 
 ### 11.2 发布前校验
 
@@ -425,11 +426,11 @@ res, err := engine.Retrieve(queries, be_indexer.WithObserver(myObserver))
 
 ## 12. 反模式
 
-- 用一个进程级长期持有的 `BooleanEngine` 而不走 `Holder`，导致无法热更新、旧 mmap 无法及时回收。
-- 用大 delta 代替全量重建：delta 是全内存累积的，且 `MaxMutations` 本就是为了拦住这种用法。
-- 用“换新 DocID”表达更新，或 `Version` 不单调；结果是旧规则残留或新规则被遮蔽。
-- 同名 manifest 反复覆盖，或 watermark 断档，导致 `PublishManifest` / 加载失败。
-- 同一字段在一个 Conjunction 里写两个 Include；或指望 Exclude 处理“字段缺失”。
+- 用一个进程级长期持有的 `Engine` 而不走 `Holder`，导致无法热更新、旧 mmap 无法及时回收；或在仍有并发查询时提前 `Close()` `SegmentReader`/`Engine`。
+- 用大 delta 代替全量重建：delta 在内存维持 `latest` 映射，且 `MaxChangedDocs` 本就是为了拦住这种用法。
+- 用“换新 DocID”表达更新，或混用超过 `2^53-1` 的 JSON float64 整数（未用 `UseNumber()`）。
+- 手工修改线上 `CURRENT` 或跨代拼装未校验构件，而不使用 `Publish` / `Rollback`。
+- 给规则写入空切片/`""` AC 模式（会触发 `ErrEmptyConstraint`），或同一字段在一个 Conjunction 里写两个 Include，或指望 Exclude 处理“字段缺失”。
 - 生产环境为了冷启动速度使用 `SegmentLoadMmapTrustPublished`，但发布链并没有可信校验。
 - 查询字段名拼错后依赖报错——未知字段会被静默忽略，必须在入口做 schema 白名单校验。
 - 在热路径重复分配 collector 或拼接大量临时结构，抵消零拷贝收益。

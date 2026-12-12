@@ -4,15 +4,15 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>精确 Top K — be_indexer</title>
-  <meta name="description" content="be_indexer 精确 Top K 设计：独立分数 sidecar、BlockMaxScoreTable 块上界、布尔 pivot 之后的分数剪枝、延迟建堆与缺失分数策略。">
+  <meta name="description" content="be_indexer 精确 Top K 设计：独立分数 sidecar、ScoreTable 块上界、布尔 pivot 之后的分数剪枝、延迟建堆与缺失分数策略。">
   <meta property="og:image" content="/og.png">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:image" content="/og.png">
   <meta property="og:title" content="精确 Top K — be_indexer">
-  <meta property="og:description" content="be_indexer 精确 Top K 设计：独立分数 sidecar、BlockMaxScoreTable 块上界、布尔 pivot 之后的分数剪枝、延迟建堆与缺失分数策略。">
+  <meta property="og:description" content="be_indexer 精确 Top K 设计：独立分数 sidecar、ScoreTable 块上界、布尔 pivot 之后的分数剪枝、延迟建堆与缺失分数策略。">
   <meta property="og:type" content="website">
   <meta name="twitter:title" content="精确 Top K — be_indexer">
-  <meta name="twitter:description" content="be_indexer 精确 Top K 设计：独立分数 sidecar、BlockMaxScoreTable 块上界、布尔 pivot 之后的分数剪枝、延迟建堆与缺失分数策略。">
+  <meta name="twitter:description" content="be_indexer 精确 Top K 设计：独立分数 sidecar、ScoreTable 块上界、布尔 pivot 之后的分数剪枝、延迟建堆与缺失分数策略。">
   <meta name="theme-color" content="#f6f1e7">
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
   <link rel="icon" href="./favicon.ico" sizes="any">
@@ -51,7 +51,7 @@
           <h1 class="h1">布尔决定谁匹配，<br><span class="grad-text">分数决定谁留下。</span></h1>
           <p class="lede">分数不能把不满足布尔条件的 Document 变成匹配；它只能帮助跳过那些“即使匹配也进不了 Top N”的 Document。这个边界是整套设计的起点。</p>
           <div class="chips">
-            <span class="tag tag-cyan">BlockMaxScoreTable</span>
+            <span class="tag tag-cyan">ScoreTable</span>
             <span class="tag tag-indigo">score sidecar</span>
             <span class="tag tag-green">delayed heapify</span>
             <span class="tag tag-amber">missing score</span>
@@ -124,7 +124,7 @@
 
         <section id="sidecar">
           <h2 class="h2">02 · 分数 sidecar：独立于 Segment 的不可变表</h2>
-          <p class="lead"><code>be_indexer.NewBlockMaxScoreTable(ids, scores)</code> 接受按 signed DocID 严格递增的并行数组。得益于 Segment v6 将保序 <code>biasedDocID</code> 置于 <code>conjIndex</code> 之上，输入本身天然同序（无需正负切分与逆序拷贝），剪枝只需在 K 组边界重启（最高减少 <strong>256×</strong> 重启次数）。</p>
+          <p class="lead"><code>be_indexer.NewScoreTable(ids, scores)</code> 接受按 signed DocID 严格递增的并行数组。得益于 Segment v6 将保序 <code>biasedDocID</code> 置于 <code>conjIndex</code> 之上，输入本身天然同序（无需正负切分与逆序拷贝），剪枝只需在 K 组边界重启（最高减少 <strong>256×</strong> 重启次数）。</p>
 
           <div class="grid grid-2">
             <div class="panel panel-pad">
@@ -150,7 +150,7 @@
           <div class="codeblock" style="margin-top:22px">
             <div class="codeblock-head"><span class="lang">go</span><span>publish a score snapshot</span><button class="copy-btn" type="button" data-copy>复制</button></div>
 <pre><code>// ids 按 signed DocID 严格递增；values 一一对应。
-scores, err := core.NewBlockMaxScoreTable(ids, values)
+scores, err := be_indexer.NewScoreTable(ids, values)
 if err != nil {
     return err // 保留已发布的旧分数
 }

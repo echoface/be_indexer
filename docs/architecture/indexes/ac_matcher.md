@@ -53,7 +53,7 @@ by `base[state] + symbolID` array indexing (see the symbol-table note below).
 
 ## On-disk layout
 
-Index block `<field>_ac_matcher`:
+Index block (kind `ac_matcher`, keyed in `MetaBlock.BlockIndex` via length-prefixed `<len(field)>:<field>/ac_matcher`):
 
 ```
 Header (12 bytes)

@@ -42,7 +42,7 @@ size (all term bytes are stored).
 
 ## On-disk layout
 
-Index block `<field>_dict` (see `flat_dict.go`):
+Index block (kind `dict`, keyed in `MetaBlock.BlockIndex` via length-prefixed `<len(field)>:<field>/dict`; see `flat_dict.go`):
 
 ```
 FlatDict block

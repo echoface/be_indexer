@@ -56,7 +56,7 @@ length (beyond hashing the bytes once).
 ## On-disk layout
 
 The build serializes the CHD table via `mph`'s own writer into the index block
-`<field>_mph_dict`. Each key's stored value is a fixed 12-byte posting reference:
+(kind `mph_dict`, keyed in `MetaBlock.BlockIndex` via `<len(field)>:<field>/mph_dict`). Each key's stored value is a fixed 12-byte posting reference:
 
 ```
 mph value (per key), 12 bytes

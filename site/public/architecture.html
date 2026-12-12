@@ -269,7 +269,7 @@
           <p>EntryID v6 的无符号升序等价于：<code>K → signed DocID → Conjunction index → Include</code>。这一次性解决了 v5 的三个核心瓶颈：</p>
           <ul>
             <li><strong>Doc 级整组跳过（<code>DocNextEntryID</code>）：</strong>当某文档被 <code>liveDocs</code> 隐藏，或在未挂 observer 时已经命中，游标直接跳到 <code>DocNextEntryID(K, docID)</code>，一步越过该文档在当前 K 组内的全部剩余 Conjunction。</li>
-            <li><strong>Top-K 前缀重启次数最高降 256×：</strong>同 K 组内 DocID 天然按有符号升序单调排列，<code>BlockMaxScoreTable.NextCompetitive</code> 只需按 K 边界（<code>1 &lt;&lt; 56</code>）重启，不再受 <code>conjIndex</code> 数量影响，也彻底消除了负 DocID 分段旋转。</li>
+            <li><strong>Top-K 前缀重启次数最高降 256×：</strong>同 K 组内 DocID 天然按有符号升序单调排列，<code>ScoreTable</code> 块上界剪枝只需按 K 边界（<code>1 &lt;&lt; 56</code>）重启，不再受 <code>conjIndex</code> 数量影响，也彻底消除了负 DocID 分段旋转。</li>
             <li><strong>Block128 倒排压缩更紧凑：</strong>同一文档的子句聚集、顺序 DocID 差值集中，<code>mode 0</code> 快路径只需按 <code>(e[i]-e[i-1]) &gt;&gt; 12</code> 打包 44-bit 差值，完全不浪费低 12 位。</li>
           </ul>
 
@@ -513,10 +513,10 @@
                 <text x="365" y="107" class="tm">不可覆盖 · 不可变</text>
 
                 <rect x="700" y="28" width="300" height="92" rx="9" class="box"/>
-                <text x="715" y="52" class="t">PublishManifest</text>
-                <text x="715" y="71" class="tm">1. 写入 manifests/&lt;name&gt;</text>
+                <text x="715" y="52" class="t">Publish / Rollback</text>
+                <text x="715" y="71" class="tm">1. 持 PUBLISH.lock 校验并写 manifest</text>
                 <text x="715" y="89" class="tm">2. 临时文件 + rename 原子切换 CURRENT</text>
-                <text x="715" y="107" class="tm">3. 失败时旧 CURRENT 继续服务</text>
+                <text x="715" y="107" class="tm">3. 失败或中断时旧 CURRENT 继续服务</text>
 
                 <path d="M290 74h50" class="line" marker-end="url(#ar4)"/>
                 <path d="M640 74h50" class="line" marker-end="url(#ar4)"/>
@@ -546,7 +546,7 @@
                 <path d="M670 235h40" class="line" marker-end="url(#ar4)"/>
               </svg>
             </div>
-            <figcaption class="figure-caption">watermark 必须连续：<code>Full.SnapshotWatermark → delta[0].From → delta[0].To → …</code>，加载时强制校验。回滚只是把 CURRENT 指回旧 manifest。</figcaption>
+            <figcaption class="figure-caption">watermark 必须连续：<code>Full.SnapshotWatermark → delta[0].From → delta[0].To → …</code>，加载时强制校验。回滚通过 <code>Rollback</code> 校验旧代完整性并在 <code>PUBLISH.lock</code> 下原子切换 <code>CURRENT</code>。</figcaption>
           </div>
 
           <h3 class="h3">加载模式</h3>
@@ -567,7 +567,7 @@
             <div class="timeline-item"><div class="timeline-time">T1</div><div class="timeline-body"><h4>Reload 读取 CURRENT</h4><p>支持 <code>ReloadContext(ctx)</code>；引用未变化则 no-op，不重复 mmap。</p></div></div>
             <div class="timeline-item"><div class="timeline-time">T2</div><div class="timeline-body"><h4>复用未变更 Full + 加载新 Delta</h4><p>若新旧 Manifest 的 Full 标识（Generation/Path/Segments）一致，直接通过引用计数复用已有 <code>FullEngine</code>，仅加载校验新 Delta；任何失败自动回滚，旧快照继续服务。</p></div></div>
             <div class="timeline-item"><div class="timeline-time">T3</div><div class="timeline-body"><h4>原子发布新快照 &amp; 增量 Schema 兼容</h4><p>运行时 Schema 可为旧段 Schema 的超集（只增新字段且已有字段 <code>IndexType</code>/<code>Encoder</code> 不变），新查询立即切换；在途查询继续持有旧 mmap。</p></div></div>
-            <div class="timeline-item"><div class="timeline-time">T4</div><div class="timeline-body"><h4>引用归零回收 + <code>GCGenerations</code></h4><p>在途查询释放后自动 unmap 旧快照；离线任务通过 <code>GCGenerations</code>（支持 <code>KeepManifests</code> / <code>MinAge</code> / <code>DryRun</code>）安全清理历史代目录。</p></div></div>
+            <div class="timeline-item"><div class="timeline-time">T4</div><div class="timeline-body"><h4>引用归零回收 + <code>CollectGarbage</code></h4><p>在途查询释放后自动 unmap 旧快照；离线任务通过 <code>CollectGarbage</code>（持有 <code>PUBLISH.lock</code>、遇损坏 manifest fail-closed 并跳过持 <code>.build.lock</code> 的活跃构建）安全清理历史代目录。</p></div></div>
           </div>
         </section>
 

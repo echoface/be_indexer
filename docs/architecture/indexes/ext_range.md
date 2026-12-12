@@ -63,28 +63,26 @@ most once.
 
 ## On-disk layout
 
-Index block `<field>_ext_range` (all little-endian; posting region reuses the
-8-byte-aligned `FlatPostingList` format):
+Index block (kind `ext_range`, keyed in `MetaBlock.BlockIndex` via length-prefixed `<len(field)>:<field>/ext_range`; all little-endian; posting region reuses the 8-byte-aligned `FlatPostingList` format):
 
 ```
-┌──────────────────────────────────────────────┐
-│ magic  "BEIRNG2\0"            (8 B)            │
-│ nodeCount  (u32)   segment-tree node count     │
-│ pointCount (u32)   distinct equality keys      │
-├──────────────────────────────────────────────┤
-│ nodes[]     nodeRecord × nodeCount  (24 B each) │
-│ pointKeys[] int64 × pointCount      (ascending) │
-│ pointOff[]  u32   × pointCount  (posting off+1) │
-│ pad to 8 B                                      │
-│ posting region: concatenated FlatPostingLists  │
-└──────────────────────────────────────────────┘
+┌───────────────────────────────────────────────────┐
+│ magic      "BEIRNG3\0"             (8 B)          │
+│ nodeCount  (u32)   segment-tree node count        │
+│ pointCount (u32)   distinct equality keys         │
+├───────────────────────────────────────────────────┤
+│ nodes[]     nodeRecord × nodeCount  (24 B each)   │
+│ pointKeys[] int64 × pointCount      (ascending)   │
+│ pointOff[]  u64   × pointCount  (posting off + 1) │
+│ posting region: concatenated FlatPostingLists     │
+└───────────────────────────────────────────────────┘
 
-nodeRecord (24 bytes)
-┌──────────────┬────────────┬────────────┬────────────┐
-│ split (i64)  │ left (i32) │ right (i32)│ postOff u32│
-└──────────────┴────────────┴────────────┴────────────┘
- max value routed    child node    child node   posting off
- to the left child   indices       indices      +1 (0=empty)
+nodeRecord (24 bytes, offset = [split u64 | postOff u64 | left i32 | right i32])
+┌──────────────┬──────────────┬────────────┬────────────┐
+│ split (i64)  │ postOff (u64)│ left (i32) │ right (i32)│
+└──────────────┴──────────────┴────────────┴────────────┘
+ max value      posting off    child node   child node
+ to left child  +1 (0=empty)   indices      indices
 ```
 
 - `split`: for an internal node, `q <= split` descends left, else right; unused

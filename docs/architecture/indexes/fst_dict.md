@@ -87,7 +87,7 @@ the term dictionary. Two blocks are written per field:
 
 1. **Postings block** (`BlockKindPostings`): concatenated
    [`FlatPostingList`](../../../segment/posting_list.go)s, EntryIDs ascending.
-2. **FST block** (`<field>_fst_dict`): the serialized vellum transducer.
+2. **FST block** (kind `fst_dict`, keyed in `MetaBlock.BlockIndex` via `<len(field)>:<field>/fst_dict`): the serialized vellum transducer.
 
 ```
 FST value per term

@@ -63,8 +63,7 @@ Encoder-only capability (no dedicated container):
 A segment is a sequence of 8-byte-aligned blocks. Each indexed field contributes:
 
 1. For term containers, a **postings block** — one or more `FlatPostingList`s (the `EntryID` arrays).
-2. An **index block** named `<field>_<kind>` (e.g. `age_dict`, `city_fst_dict`,
-   `tag_ac_matcher`, `age_ext_range`) that maps terms → posting offsets.
+2. An **index block** whose `MetaBlock.BlockIndex` key is unambiguously length-prefixed (`<len(field)>:<field>/<kind>`) for the field's index container (e.g. `age`/`dict`, `city`/`fst_dict`, `tag`/`ac_matcher`, `age`/`ext_range`) that maps terms → posting offsets.
 
 The range container embeds its postings in its own index block. The per-index docs describe each layout. The shared
 posting-list layout is:
@@ -93,7 +92,7 @@ segment.RegisterIndex("my_index", segment.IndexDef{
 })
 ```
 
-Readers with references to a separate postings block should also implement `segment.IndexValidator.Validate(BlockContext) error`; SegmentReader calls it during loading after resolving every block. Reader constructors remain responsible for validating their own structure.
+Readers with references to a separate postings block should also implement `segment.IndexValidator.Validate(BlockContext) error` (calling `segment.ValidatePostingRef`); SegmentReader calls it during loading after resolving every block. Reader constructors remain responsible for validating their own structure.
 
 If your values also need custom term encoding, register an encoder:
 
@@ -101,6 +100,4 @@ If your values also need custom term encoding, register an encoder:
 parser.RegisterPredicateEncoder("my_index", factory)
 ```
 
-See [`container/example/`](../../../container/example/) for a complete, tested
-template, and [`container/fst/`](../../../container/fst/) for a production container
-that replaces the default dictionary.
+Also declare `IndexDef.Match` (`segment.ExactTermMatcher` for exact dicts) so `ExplainDocument` works accurately instead of failing closed with `ErrExplainUnsupported`. See [`examples/custom_container/`](../../../examples/custom_container/), [`examples/extensions/`](../../../examples/extensions/main.go), built-in [`container/geo/`](../../../container/geo/), [`container/fst/`](../../../container/fst/), and the [Extension Guide](../../guide/extensions.md).

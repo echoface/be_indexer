@@ -72,7 +72,7 @@
 
 [VLDB 09 论文](../../static/design/vldb09-indexing.pdf) 第 5 节在 K-index 的 pivot 处比较上界与第 N 名分数，并允许跳过上界不足的整个 K-index。论文的分数由 Predicate 权重组成；本项目的外部分数直接属于 Document，因此不能套用 Predicate 权重求和，也不能认为 wildcard 的排名分数为零。
 
-本实现保留“布尔 pivot + 安全分数上界”的机制，以独立 `BlockMaxScoreTable` 提供上界。当前 EntryID 的真实顺序为：
+本实现保留“布尔 pivot + 安全分数上界”的机制，以独立分块 `ScoreTable`（L1 构造函数 `NewScoreTable`）提供上界。当前 EntryID 的真实顺序为：
 
 ```text
 bits:   63       56 55               12 11       4 3       0
@@ -97,7 +97,7 @@ Segment v6 中 `biasedDocID = uint64(docID + MaxDocID)` 将有符号 `DocID` 保
 
 ## Sidecar 与发布
 
-`core.NewBlockMaxScoreTable(ids, scores)` 接受按 **signed DocID 严格递增** 排序的并行数组，拒绝重复、越界 ID 和长度不一致。构造器复制输入；NaN 表示缺失，正负无穷是有效分数。
+`be_indexer.NewScoreTable(ids, scores)`（底层 `core.NewScoreTable`）接受按 **signed DocID 严格递增** 排序的并行数组，拒绝重复、越界 ID 和长度不一致。构造器复制输入；NaN 表示缺失，正负无穷是有效分数。
 
 内部按 EntryID 的 DocID 编码顺序保存 key/score，每 64 个已评分 Document 建一个上界，再构建二叉上界树。输入已排序，转换负 ID 顺序和建树均为 O(D)。存储约为每个已评分 Document 16 字节，加上大规模下每 Document 不足 1 字节的上界树；这不包括生产者的输入数组及刷新期间仍被查询持有的旧快照。连续 key 的查分和定位使用 O(1) 偏移，稀疏 key 使用二分。
 
@@ -119,7 +119,7 @@ RetrieveTopK(query core.Assignments, n int, scores core.ScoreSource,
 // refresh 由服务已有的 ticker/配置订阅/sidecar 回调触发。
 // ids 必须按 signed DocID 严格递增，values 与其一一对应。
 func publishScores(h *loader.Holder, ids []core.DocID, values []float64) error {
-    next, err := core.NewBlockMaxScoreTable(ids, values)
+    next, err := be_indexer.NewScoreTable(ids, values)
     if err != nil {
         return err
     }
@@ -154,7 +154,7 @@ ranked := collector.Scored() // 返回独立拥有的排序结果
 
 Collector 使用结果数组，以及预分配、回移删除的固定容量 DocID set。数组未满 N 时只追加；首次达到 N 时自底向上建成有类型的最小堆，之后仅保留 N 个赢家。重复 DocID、MissingScoreSkip 下的缺分文档不会触发建堆。被淘汰文档的分数不会在同一次查询中改变，而阈值单调提高，因此不需要记住所有历史命中文档。`Count()` 为当前保留数，最多 N。`Scored()` 排序的是结果副本，未满时调用也不影响后续继续收集；`Reset()` 清空结果后重新进入追加阶段。构造后复用时，Add、去重、统一建堆、堆替换和上界查询不分配内存；完整查询的编码、PostingIterator 初始化和最终结果复制仍有原有分配。
 
-所有 `RetrieveWithCollector` 都按能力适配：普通 collector 由引擎去重；实现 `DuplicateTolerantCollector` 的内置 bitmap/Top K 自行去重；`CompetitiveCollector` 独立控制分数剪枝，无具体类型分支。`CollectStop` 终止后续所有层。
+所有 `RetrieveWithCollector` 都按能力适配：普通 collector 由引擎去重；实现 `DuplicateTolerantCollector` 的内置 bitmap/Top K 自行去重；分数剪枝能力由内部 `internal/scoreprune` 契约承接，不暴露到 L1 公共接口。`CollectStop` 终止后续所有层。
 
 Composite 的 full 和各 delta 流式写入 **同一个 collector**，累计满 N 后统一建堆，后续层共享已经抬高的阈值。full 的 ChangedDocs、delta 的 DeletedDocs 和各 engine 的 liveDocs 在加入 collector 之前生效。旧版本或删除文档不会抬高阈值；sidecar 中包含它们至多让上界偏松，不影响正确性。手工构造 IndexSnapshot 时，仍须遵守已有契约，给旧 delta 设置被较新 delta 覆盖的 liveDocs；loader 已执行此步骤。
 
@@ -202,7 +202,7 @@ Composite 的 full 和各 delta 流式写入 **同一个 collector**，累计满
 
 该路径的全局分数顺序还必须覆盖本次可见的全部 DocID：默认缺失零分的文档也要放入排名，或者明确采用 MissingScoreSkip；仅遍历稀疏 sidecar 中的已评分 ID 无法保证默认语义。
 
-当前只有 `oracle.EvaluateDocument` 提供基于原始规则的参考求值，它含解析和分配，不适合作为线上 forward matcher。下一阶段应由 builder 输出不可变、预编码的 forward Document 数据，复用与索引相同的 Constraint 语义，并建立原始规则、倒排、forward 三方 Shadow Testing。score 排序快照与 forward 版本必须配合 liveDocs/ChangedDocs 去除旧版本；不能先验证旧版本再在返回时删除，否则会导致不足 N 或错误阈值。
+当前只有测试参考求值器（`internal/oracletest`）提供基于原始规则的纯正向求值，含解析和分配，不适合作为线上 forward matcher。下一阶段应由 builder 输出不可变、预编码的 forward Document 数据，复用与索引相同的 Constraint 语义，并建立原始规则、倒排、forward 三方 Shadow Testing。score 排序快照与 forward 版本必须配合 liveDocs/ChangedDocs 去除旧版本；不能先验证旧版本再在返回时删除，否则会导致不足 N 或错误阈值。
 
 **按块上界优先访问** 是另一个值得验证的折中：在 EntryID 的各前缀内，以 sidecar 的块最高分建立优先队列，从高上界块开始检索，尽早建立阈值。现有 PostingIterator 只能单调 SkipTo，不能直接对同一个 cursor 按分数乱序访问，所以需要受块区间限制的新游标或独立 seek 句柄。必须测量额外随机 mmap 访问、缓存局部性和每块初始化成本。
 
@@ -210,7 +210,7 @@ Composite 的 full 和各 delta 流式写入 **同一个 collector**，累计满
 
 ## 验证与复现
 
-- `engine/topk_test.go`：400 个带多 Conjunction、Include/Exclude、wildcard、range 的 Document，拆分为多个 segment；240 个固定种子随机查询，比较原始 DNF、普通检索、普通 ScoreSource 与 BlockMaxScoreTable，两种缺分策略、多种 N。
+- `engine/topk_test.go`：400 个带多 Conjunction、Include/Exclude、wildcard、range 的 Document，拆分为多个 segment；240 个固定种子随机查询，比较原始 DNF、普通检索、普通 ScoreSource 与 `ScoreTable`（块上界）+ 内部密集表，两种缺分策略、多种 N。
 - `core/topk_exact_test.go`：负 ID、极值 ID、NaN/无穷、同分、重复/淘汰后再输入、复用；1200 次随机区间认证，覆盖 K/index 为 0/1/254/255 的边界；热路径分配检查。
 - 延迟建堆验证：未满时不调用上界，首次满时立即提供正确阈值；重复/缺分不占名额，未满时读取结果不改变后续收集；覆盖 N=0/1、N=M、N>M，以及 Reset 后再次建堆。追加、建堆和替换路径的分配检查均为 0。
 - engine/composite/holder：晚到高分、跨层去重、更新后不匹配、删除、旧 delta 遮蔽、查询中替换分数、并发发布、mmap Reload 后分数保留。
@@ -230,7 +230,7 @@ go test ./core -run '^$' -bench '^BenchmarkTopKFill$' -benchmem -benchtime=200ms
 
 ## 本机基准记录
 
-以下是延迟建堆改动前的查询基准，用于展示不同检索场景的差异；延迟建堆自身的前后对比见后面的收集阶段基准。2026-11-09，Apple M3 Pro / darwin arm64，`-benchtime=200ms` 单轮合成基准，10 万 Document，Top 10。时间单位为微秒。`full_scan` 使用 DenseScoreTable 并隐藏 CompetitiveCollector 接口，完整遍历布尔命中；`score_check` 使用同一 DenseScoreTable 在 pivot 检查单文档；`block_max` 使用独立分块 sidecar。三条路径都先验证结果相同。
+以下是延迟建堆改动前的查询基准，用于展示不同检索场景的差异；延迟建堆自身的前后对比见后面的收集阶段基准。2026-11-09，Apple M3 Pro / darwin arm64，`-benchtime=200ms` 单轮合成基准，10 万 Document，Top 10。时间单位为微秒。`full_scan` 使用无剪枝的密集评分表完整遍历布尔命中；`score_check` 在 pivot 检查单文档；`block_max` 使用独立分块 `ScoreTable` 上界 sidecar。三条路径都先验证结果相同。
 
 | 命中率 | 分数顺序 | full_scan μs | score_check μs | block_max μs | block_max 的 OnConjunctionMatch 次数 |
 | --- | --- | ---: | ---: | ---: | ---: |
@@ -250,7 +250,7 @@ go test ./core -run '^$' -bench '^BenchmarkTopKFill$' -benchmem -benchtime=200ms
 
 ## 延迟建堆的收集阶段基准
 
-同一台 Apple M3 Pro / darwin arm64，固定 M=4096、DenseScoreTable，分别在本次修改前后执行 `BenchmarkTopKFill`，每项 `-benchtime=200ms -count=3`，下表取三次耗时中位数，单位为微秒。包含 Reset、查分、去重与收集；不包含 collector 构造、布尔检索、分数上界查询或最终 Scored() 的复制排序。所有用例均为 0 B/op、0 allocs/op，结果先与完整排序对照。
+同一台 Apple M3 Pro / darwin arm64，固定 M=4096、密集评分表，分别在本次修改前后执行 `BenchmarkTopKFill`，每项 `-benchtime=200ms -count=3`，下表取三次耗时中位数，单位为微秒。包含 Reset、查分、去重与收集；不包含 collector 构造、布尔检索、分数上界查询或最终 Scored() 的复制排序。所有用例均为 0 B/op、0 allocs/op，结果先与完整排序对照。
 
 | 分数输入顺序 | 请求 N | 与命中量的关系 | 修改前 μs | 延迟建堆 μs | 耗时变化 |
 | --- | ---: | --- | ---: | ---: | ---: |

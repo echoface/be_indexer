@@ -262,7 +262,7 @@
 
         <section id="heap">
           <h2 class="h2">08 · 延迟建堆：有正收益，也有 +12.5%</h2>
-          <p class="lead">固定 M=4096、DenseScoreTable，三次取中位数，单位 μs。包含 Reset、查分、去重与收集；不包含 collector 构造、布尔检索、上界查询和最终 <code>Scored()</code> 的复制排序。</p>
+          <p class="lead">固定 M=4096、内部密集评分表（不启用块上界剪枝），三次取中位数，单位 μs。包含 Reset、查分、去重与收集；不包含 collector 构造、布尔检索、上界查询和最终 <code>Scored()</code> 的复制排序。</p>
 
           <div class="table-wrap">
             <table class="data">

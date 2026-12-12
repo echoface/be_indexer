@@ -23,20 +23,20 @@ Documents encode ad targeting rules in DNF (OR of ANDs):
 doc1 := be_indexer.NewDocument(1)
 c1 := be_indexer.NewConjunction()
 c1.Between("age", 18, 25)
-c1.In("city", be_indexer.NewStrValues("beijing"))
+c1.In("city", "beijing")
 doc1.AddConjunction(c1)
 
 // Doc 2: city NOT IN "rural"  (K=0 wildcard)
 doc2 := be_indexer.NewDocument(2)
 c2 := be_indexer.NewConjunction()
-c2.NotIn("city", be_indexer.NewStrValues("rural"))
+c2.NotIn("city", "rural")
 doc2.AddConjunction(c2)
 
 // Doc 3: age > 30 AND tag matches either "vip" or "premium"
 doc3 := be_indexer.NewDocument(3)
 c3 := be_indexer.NewConjunction()
 c3.GreaterThan("age", 30)
-c3.In("tag", be_indexer.NewStrValues("vip", "premium"))
+c3.In("tag", "vip", "premium")
 doc3.AddConjunction(c3)
 
 docs := []*be_indexer.Document{doc1, doc2, doc3}
@@ -51,9 +51,10 @@ docs := []*be_indexer.Document{doc1, doc2, doc3}
 buf := new(bytes.Buffer)
 err := be_indexer.BuildSegment(buf, fields, docs, be_indexer.BuildSegmentOptions{})
 
-// Load
+// Load (explicit lifecycle: Close engine after all queries finish)
 reader, err := be_indexer.NewSegmentReader(buf.Bytes())
 engine, err := be_indexer.NewEngine(fields, []*be_indexer.SegmentReader{reader})
+defer engine.Close()
 
 // Query
 result, err := engine.Retrieve(be_indexer.Assignments{
@@ -110,17 +111,17 @@ deltaDesc, err := delta.Build()
 ```
 
 ```go
-// Publish manifest
-manifest, err := be_indexer.NewSnapshotManifest(be_indexer.SnapshotManifestRequest{
+// Validate artifacts under PUBLISH.lock, write manifests/manifest-202407010001.json,
+// and atomically switch CURRENT
+_, err = be_indexer.Publish("/data/index", be_indexer.PublishRequest{
     IndexName:  "targeting",
     Generation: 202407010001,
     Fields:     fields,
     Full:       fullDesc,
     Deltas:     []be_indexer.DeltaIndexDescriptor{deltaDesc},
 })
-be_indexer.PublishManifest("/data/index", "manifest-1.json", manifest)
-// → /data/index/manifests/manifest-1.json
-// → /data/index/CURRENT → "manifests/manifest-1.json"
+// → /data/index/manifests/manifest-202407010001.json
+// → /data/index/CURRENT → "manifest-202407010001.json"
 ```
 
 ### Serve
@@ -200,25 +201,24 @@ results, _ := engine.Retrieve(assignments,
 )
 ```
 
-## 7. 索引合并与全量发布评估
+## 7. 获取事实统计、回滚与垃圾回收
 
-根包 `api_maintenance.go` 只提供业务评估参考，不自动触发任何任务。推荐一个 full + 一个累计 delta，每次发布替换旧 delta，各自可包含多个 segment：
+库只通过 `Manifest.Stats()` 与 `Holder.Manifest()` / `Holder.Generation()` 暴露运行事实数据，由调用方按自身 SLA 触发 delta 合并或全量重建；回滚与过期代清理使用根包的互斥原语：
 
 ```go
-stats := be_indexer.CollectIndexMaintenanceStats(manifestValue)
-decision := be_indexer.EvaluateIndexMaintenanceStats(stats, be_indexer.IndexMaintenanceOptions{})
-
-switch decision.Decision {
-case be_indexer.IndexMaintenanceDecisionRebuildFull:
-    // 业务评估是否重新构建并发布 full。
-case be_indexer.IndexMaintenanceDecisionRebuildDelta:
-    // 业务评估是否合并或重建 delta。
-case be_indexer.IndexMaintenanceDecisionNone:
-    // 未超过配置的阈值，保持当前发布计划。
+stats := holder.Manifest().Stats()
+if stats.DeltaSegmentCount > 16 || stats.DeltaBytes > stats.FullBytes/5 {
+    // 调用方按自身策略触发全量重建或累计 delta 重建
 }
+
+// 回滚到历史仍完整的代（校验构件后原子切换 CURRENT）
+_, _ = be_indexer.Rollback("/data/index", 202407010000)
+
+// 安全回收过期代（持有 PUBLISH.lock 并保护持 .build.lock 的活跃构建）
+_, _ = be_indexer.CollectGarbage("/data/index", be_indexer.GCOptions{KeepManifests: 3})
 ```
 
-此例只使用 Manifest 统计。若要按距 full 构建完成经过的时间评估，业务需自行记录构建完成时间并通过 `IndexMaintenanceRuntimeObservation.TimeSinceFullBuild` 传入；库不会自动计算。具体调用方职责见[最佳实践](best-practices.md#10-索引合并与全量发布评估)，阈值和统计口径见 [API 参考](api-reference.md#索引合并与全量发布评估)。
+调度策略与可观测指标示例见 [最佳实践](best-practices.md)。
 
 ## 8. 性能原则
 
@@ -226,14 +226,16 @@ case be_indexer.IndexMaintenanceDecisionNone:
 
 ---
 
-## 当前 API
+## 当前 L1 核心 API
 
 | 能力 | API |
 |:-----|:----|
-| 内存数据读取 | `segment.NewSegmentReader(data)` |
-| mmap 文件读取 | `segment.OpenSegmentFile(path, options)` |
-| 构建查询引擎 | `engine.NewBooleanEngine(fields, readers)` |
-| wildcard | 内嵌于 Segment v5，由引擎直接读取 |
+| 内存/文件段读取 | `be_indexer.NewSegmentReader(data)` / `be_indexer.OpenSegmentFile(path, opts)`（需显式 `Close()`） |
+| 构造查询引擎 | `be_indexer.NewEngine(fields, readers)` |
+| 发布/回滚/GC | `be_indexer.Publish` / `be_indexer.Rollback` / `be_indexer.CollectGarbage` |
+| 热加载服务 | `be_indexer.NewIndexHolder(root, fields, opts)` / `be_indexer.OpenIndex` |
+| Top-K 评分表 | `be_indexer.NewScoreTable(ids, scores)` / `be_indexer.NewTopKCollector` |
+| wildcard | 内嵌于 Segment v6，由引擎直接读取 |
 
 当前 API 不再暴露独立 wildcard sidecar 或额外 wildcard 参数，避免同一份数据出现两个来源。
 

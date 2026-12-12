@@ -4,7 +4,7 @@
 
 Segment v5 完成了读写分离、基于 `K` 编码的单趟归并以及插件化容器体系，但在大规模生产与 Exact Top-K 场景下暴露出四个结构性瓶颈：
 
-1. **EntryID 位布局制约 Top-K 与多子句跳过**：v5 采用 `[K(8) | conjIndex(8) | negSign(1) | abs(docID)(43) | flags(4)]`。同一文档的不同 Conjunction 被拆散在相距甚远的 `(K, conjIndex)` 前缀中；`BlockMaxScoreTable` 不得不在每个 `(K, conjIndex)` 重启扫描（最坏 256×/K 组），且负 `DocID` 的符号-绝对值编码与有符号序相反，迫使评分表做额外分段旋转。
+1. **EntryID 位布局制约 Top-K 与多子句跳过**：v5 采用 `[K(8) | conjIndex(8) | negSign(1) | abs(docID)(43) | flags(4)]`。同一文档的不同 Conjunction 被拆散在相距甚远的 `(K, conjIndex)` 前缀中；评分表（现 `ScoreTable`）不得不在每个 `(K, conjIndex)` 重启扫描（最坏 256×/K 组），且负 `DocID` 的符号-绝对值编码与有符号序相反，迫使评分表做额外分段旋转。
 2. **伪零拷贝的元数据加载**：v5 的 `FlatDict` 在打开时将全部 `dictItem` 拷贝到 Go 堆（500 万 term 约 80MB 堆内存）；`RangeIndex` 也将全部 `nodes`、`pointKeys`、`pointOff` 解码到 Go 堆，且 32 位 `postOff` 限制了线段树 posting 区域不超过 4GiB。
 3. **严格 `SchemaHash` 相等导致字段扩容死锁**：线上每新增一个可选定向字段，服务与离线构建之间就会因严格哈希不匹配产生滚动发布冲突。
 4. **热路径分配与 I/O 冗余**：查询期每次词条命中产生 4 次堆分配（含无用的 `Term()` 装箱）；离线外部排序存在逐条无缓冲系统调用与逐条 `fstat`。
@@ -57,11 +57,11 @@ bits: 63    56 55               12 11       4 3   1  0
 | `DocNextEntryID(k, docID)` | `(uint64(k) << 56) \| ((biased(docID)+1) << 12)` | 严格越过 `(k, docID)` 全部 256 个子句（含 Include/Exclude） |
 
 **核心收益**：
-1. **单 K 组内 DocID 全局有序且连续**：`BlockMaxScoreTable.NextCompetitive` 只需在 K 组边界重启（`kStep = 1 << 56`），不再受 `conjIndex` 数量影响，多子句规则下剪枝跳转跨度最高提升 256×。
+1. **单 K 组内 DocID 全局有序且连续**：`ScoreTable` 的区间剪枝（通过 `internal/scoreprune`）只需在 K 组边界重启（`kStep = 1 << 56`），不再受 `conjIndex` 数量影响，多子句规则下剪枝跳转跨度最高提升 256×。
 2. **Doc 级整组跳过**：
    - 在 `matchConjunctions` 中，当某 `docID` 已被 `liveDocs` 隐藏时，直接将游标跳至 `DocNextEntryID(stepK, docID)`，一次性跳过该文档在当前 K 组的所有剩余 Conjunction。
-   - 在 `TopKCollector.NextCandidate` 中，当某 `docID` 不可竞争或已在胜出堆中时，直接跳过该文档在当前 K 组的全部 Conjunction。
-3. **评分表简化**：`BlockMaxScoreTable` 输入本身按有符号 `DocID` 严格递增，转换后的 `biasedDocID` 天然严格递增，彻底消除正负切分与逆序拷贝。
+   - 在 `TopKCollector` 的分数剪枝路径中，当某 `docID` 不可竞争或已在胜出堆中时，直接跳过该文档在当前 K 组的全部 Conjunction。
+3. **评分表简化**：`ScoreTable` 输入本身按有符号 `DocID` 严格递增，转换后的 `biasedDocID` 天然严格递增，彻底消除正负切分与逆序拷贝。
 
 ---
 
@@ -71,9 +71,9 @@ bits: 63    56 55               12 11       4 3   1  0
 
 ```text
 [MagicNumber: "BEIDX\x00\x00\x06" (8B)]
-[Per-Field Blocks (按字段名升序，每个 Block 8B 对齐)]
-  - <field>_postings   (8B 对齐 FlatPostingList 拼接)
-  - <field>_dict / <field>_mph_dict / <field>_fst_dict / <field>_ac_matcher / <field>_ext_range
+[Per-Field Blocks (按字段名升序，每个 Block 8B 对齐；MetaBlock.BlockIndex 键为 `<len(field)>:<field>/<kind>`)]
+  - postings: kind="postings" (8B 对齐 FlatPostingList 拼接)
+  - index:    kind="dict" / "mph_dict" / "fst_dict" / "ac_matcher" / "ext_range"
 [__wildcards Block (8B 对齐，BEIENT1 魔数 + uint64 count + N×uint64 EntryID)]
 [MetaBlock (JSON, Version=6)]
 [MetaOffset (uint64 LE, 8B)]
@@ -169,7 +169,7 @@ Offset 4..7: Flags (uint32 LE)  // 0 = Raw LE64, 1 = Block128 (其他值拒绝)
 段文件 `MetaBlock.Fields` 与 `MetaBlock.SchemaHash` 仍严格自检（确保段内元数据未被篡改）。
 
 在 `NewBooleanEngine` 和 `loader` 加载阶段，校验规则升级为**超集兼容模型**（`core.ValidateSchemaCompatible(artifactSchema, runtimeSchema)`）：
-- `Manifest` 新增 `Fields`（由 `NewSnapshotManifest` 自动写入，并与 `Manifest.SchemaHash` 做一致性自检），每个 Segment 的 `MetaBlock.Fields` 也与 `MetaBlock.SchemaHash` 做一致性自检；
+- `Manifest` 新增 `Fields`（由 `Publish` / `builder.NewSnapshotManifest` 自动写入，并与 `Manifest.SchemaHash` 做一致性自检），每个 Segment 的 `MetaBlock.Fields` 也与 `MetaBlock.SchemaHash` 做一致性自检；
 - 对段/Manifest 中声明的每一个字段 `f`，运行时 `Schema` 中**必须存在** `f`，且归一化后的 `(IndexType, Encoder)` **完全一致**；
 - 运行时 `Schema` 中可以包含段中尚未出现的新字段 `f_new`；这些字段在构建 `runtimeField.indexes` 时直接跳过不含该字段的旧段（查询零开销且不报错）。
 - 禁止的行为（仍严格拒绝）：删除旧段仍在使用的字段、修改已有字段的 `IndexType` 或 `Encoder`。

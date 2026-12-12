@@ -10,8 +10,8 @@
 | :--- | :--- |
 | [快速开始](guide/quick-start.md) | 从 Schema 定义到构建、查询的最小可运行流程 |
 | [最佳实践](guide/best-practices.md) | 规则建模、容器选型、一个 full + 一个累计 delta 的生产链路、热更新与反模式 |
-| [索引合并与全量发布评估](guide/best-practices.md#10-索引合并与全量发布评估) | `api_maintenance.go` 的业务参考用途、推荐发布方式和调用方职责 |
 | [示例集合](guide/examples.md) | 广告定向、AC 自动机、Exclude/Z-Entry、full + delta 等场景配方 |
+| [扩展指南](guide/extensions.md) | 自定义容器、`container/geo` 编码器与 `ExplainDocument` 扩展契约 |
 | [API 参考](guide/api-reference.md) | 根包 `api_*.go` 的分组 API 与容器扩展接口 |
 
 ## 架构与索引

@@ -99,7 +99,7 @@
 <pre><code>go get github.com/echoface/be_indexer
 
 # 可选：使用 mph_dict / fst_dict / proximitygeo 时，
-# 需要 side-effect import 对应包以完成 init 注册。</code></pre>
+# 需要 import / side-effect import 对应内置包以完成 init 注册。</code></pre>
           </div>
           <p>模块路径为 <code>github.com/echoface/be_indexer</code>，Go 版本要求见仓库 <code>go.mod</code>（当前为 Go 1.24）。只使用默认容器时无需额外依赖。</p>
         </section>
@@ -112,7 +112,7 @@
             <div class="codeblock-head"><span class="lang">go</span><span>schema</span><button class="copy-btn" type="button" data-copy>复制</button></div>
 <pre><code>import (
     be_indexer "github.com/echoface/be_indexer"
-    // 可选容器需要 side-effect import：
+    // 可选容器/编码器需要 side-effect import（均内置于主模块）：
     _ "github.com/echoface/be_indexer/container/fst"
     _ "github.com/echoface/be_indexer/container/mph"
     _ "github.com/echoface/be_indexer/container/geo"
@@ -156,8 +156,8 @@ fields := be_indexer.Schema{
               <pre class="mono small" style="margin:0;color:var(--muted);line-height:1.8;overflow-x:auto">doc := be_indexer.NewDocument(1).AddConjunction(
   be_indexer.NewConjunction().
     Between("age", 18, 25).
-    In("city", be_indexer.NewStrValues("beijing")).
-    NotIn("city", be_indexer.NewStrValues("rural")),
+    In("city", "beijing").
+    NotIn("city", "rural"),
 )</pre>
             </div>
             <div class="panel panel-pad">
@@ -216,11 +216,11 @@ docs := []*be_indexer.Document{
     be_indexer.NewDocument(1).AddConjunction(
         be_indexer.NewConjunction().
             Between("age", 18, 25).
-            In("city", be_indexer.NewStrValues("beijing")),
+            In("city", "beijing"),
     ),
     be_indexer.NewDocument(2).AddConjunction(
         be_indexer.NewConjunction().
-            NotIn("city", be_indexer.NewStrValues("rural")),
+            NotIn("city", "rural"),
     ),
 }
 
@@ -268,7 +268,7 @@ owned := collector.Bitmap().Clone()</code></pre>
 
           <div class="callout">
             <span class="callout-icon">i</span>
-            <p><strong>未知字段会被静默忽略。</strong>业务入口应按 Schema 白名单过滤字段名，避免上游拼错导致“静默漏召回”。数据质量要求高时用 <code>WithStrictQuery()</code>。</p>
+            <p><strong>未知字段会被静默忽略；已知字段编码与容器匹配默认 fail-fast。</strong>业务入口应按 Schema 白名单过滤字段名，避免上游拼错导致“静默漏召回”；若确需跳过脏请求字段可显式传 <code>WithSkipInvalidFields()</code>（注意会绕过该字段 Exclude）。</p>
           </div>
         </section>
 
@@ -320,7 +320,7 @@ fullDesc, err := full.Build()
     FromWatermarkExclusive: 100,
     ToWatermarkInclusive:   110,
     Fields:                 fields,
-    MaxMutations:           1_000_000,
+    MaxChangedDocs:         1_000_000,
     FailMode:               be_indexer.FailFast,
 })
 if err != nil { return err }
@@ -343,21 +343,16 @@ deltaDesc, err := delta.Build()
           <h2 class="h2">06 · 发布与加载</h2>
           <div class="codeblock">
             <div class="codeblock-head"><span class="lang">go</span><span>manifest → CURRENT</span><button class="copy-btn" type="button" data-copy>复制</button></div>
-<pre><code>m, err := be_indexer.NewSnapshotManifest(be_indexer.SnapshotManifestRequest{
+<pre><code>if _, err := be_indexer.Publish("/data/index", be_indexer.PublishRequest{
     IndexName:  "targeting",
     Generation: 202407010001,
     Fields:     fields,
     Full:       fullDesc,
     Deltas:     []be_indexer.DeltaIndexDescriptor{deltaDesc},
-})
-if err != nil { return err }
-
-if err := be_indexer.PublishManifest(
-    "/data/index", "manifest-202407010001.json", m,
-); err != nil {
+}); err != nil {
     return err
 }
-// → 写入 manifests/，再原子切换 CURRENT</code></pre>
+// → 在 PUBLISH.lock 下校验构件、写 manifests/ 并原子切换 CURRENT</code></pre>
           </div>
 
           <div class="grid grid-2">
@@ -434,7 +429,7 @@ res, err := holder.Retrieve(assignments)</code></pre>
           <div class="codeblock">
             <div class="codeblock-head"><span class="lang">go</span><span>score sidecar</span><button class="copy-btn" type="button" data-copy>复制</button></div>
 <pre><code>// ids 按 signed DocID 严格递增，values 一一对应。
-scores, err := be_indexer.NewBlockMaxScoreTable(ids, values)
+scores, err := be_indexer.NewScoreTable(ids, values)
 if err != nil {
     return err // 构建失败时保留已发布的旧分数
 }
@@ -469,14 +464,14 @@ res, err := holder.Retrieve(assignments,
 explain, err := be_indexer.ExplainDocument(fields, targetDoc, assignments)
 log.Println(explain.String()) // 逐 Conjunction / Predicate 指出命中、缺失或被 Exclude 否决原因
 
-// 3. 离线定期安全清理旧代目录（保留最近 3 个 manifest 且跳过 1 小时内活跃文件）
-report, err := be_indexer.GCGenerations("/data/index", be_indexer.GCOptions{
+// 3. 离线定期安全清理旧代目录（持 PUBLISH.lock，保留最近 3 个 manifest 并保护 .build.lock 活跃构建）
+report, err := be_indexer.CollectGarbage("/data/index", be_indexer.GCOptions{
     KeepManifests: 3,
     MinAge:        time.Hour,
 })</code></pre>
           </div>
 
-          <p>实现 <code>core.FieldErrorObserver</code> 还能收到 <code>OnFieldError</code>。建议线上至少采集：命中数、耗时、步数熔断率、被跳过的字段错误数、exclude skip 次数与 <code>holder.FullReuseCount()</code>。</p>
+          <p>若配合 <code>WithSkipInvalidFields()</code>，实现 <code>core.FieldErrorObserver</code> 还能收到 <code>OnFieldError</code>。建议线上至少采集：命中数、耗时、步数熔断率、跳过错误字段数、exclude skip 次数与 <code>holder.FullReuseCount()</code>。</p>
         </section>
 
         <section id="ads-recipe">
@@ -494,7 +489,7 @@ assigns := be_indexer.Assignments{
     "lbs":      geo.GeoQuery{Lat: req.Lat, Lng: req.Lng}, // proximitygeo
 }
 
-// 2. 通道 A：硬定向粗召（可挂载先验 Bid×pCTR 的 BlockMaxScoreTable 做 Top-K 截断）
+// 2. 通道 A：硬定向粗召（可挂载先验 Bid×pCTR 的 ScoreTable 做 Top-K 截断）
 qCtx, cancel := context.WithTimeout(reqCtx, 3*time.Millisecond)
 defer cancel()
 
@@ -525,7 +520,7 @@ priorTopK, err := adHolder.RetrieveTopK(assigns, 500, nil, be_indexer.WithContex
             </div>
             <div class="panel panel-pad">
               <div class="small-head"><span class="h4">刷新解耦</span><span class="tag tag-indigo">3 个频率</span></div>
-              <p class="small muted">定向规则走天级 Full + 分钟级 Delta；先验分/出价走秒级 <code>BlockMaxScoreTable</code>；停投/超预算走实时过滤位图。</p>
+              <p class="small muted">定向规则走天级 Full + 分钟级 Delta；先验分/出价走秒级 <code>ScoreTable</code>；停投/超预算走实时过滤位图。</p>
             </div>
             <div class="panel panel-pad">
               <div class="small-head"><span class="h4">灰度加字段</span><span class="tag tag-green">零死锁</span></div>
@@ -541,7 +536,7 @@ priorTopK, err := adHolder.RetrieveTopK(assigns, 500, nil, be_indexer.WithContex
               <thead><tr><th>反模式</th><th>后果</th></tr></thead>
               <tbody>
                 <tr><td>长期持有 BooleanEngine，不走 Holder</td><td>无法热更新，旧 mmap 无法及时回收</td></tr>
-                <tr><td>用大 delta 代替全量重建</td><td>delta 全内存累积；<code>MaxMutations</code> 就是拦这个</td></tr>
+                <tr><td>用大 delta 代替全量重建</td><td>delta 内存维护 <code>latest</code> 映射；<code>MaxChangedDocs</code> 就是拦这个</td></tr>
                 <tr><td>换新 DocID 表达更新，或 Version 不单调</td><td>旧规则残留或新规则被遮蔽</td></tr>
                 <tr><td>同名 manifest 反复覆盖 / watermark 断档</td><td>发布或加载失败</td></tr>
                 <tr><td>同字段两个 Include；指望 Exclude 处理字段缺失</td><td>构建失败或静默漏召回</td></tr>

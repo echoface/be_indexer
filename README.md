@@ -44,13 +44,13 @@ flowchart TD
     segment --> core
 ```
 
-根包按规则模型、查询、评分、构建、段读取、快照和索引合并/重建评估组织公共 API；扩展容器使用 `parser` / `segment` 接口。`core` 包含类型、ID 编码、游标、collector 和评分原语。`api_maintenance.go` 只给业务提供评估参考：是否合并 delta、重新构建并发布 full；实际任务由业务执行。
+根包按规则模型、查询、评分、构建、段读取与快照发布组织最小稳定的 L1 公共 API；扩展容器使用 `parser` / `segment`（L2）接口。`core` 包含基础类型、ID 编码、游标、collector 和评分原语。库仅提供机制与事实统计（`Manifest.Stats()`、`Holder.Manifest()`），合并/重建调度策略由调用方自行决定。
 
 ### Production: Full + Delta
 
 For incremental updates, segments are organized into full + delta snapshots with atomic manifest switching:
 
-**实际业务推荐一个 full（全量索引）和一个 delta（累计增量索引）**，各自可以包含多个 segment。每轮 delta 覆盖当前 full 的数据截止位置之后的全部变更，发布时替换上轮 delta。具体流程及可选的合并/重建评估见[最佳实践](docs/guide/best-practices.md#10-索引合并与全量发布评估)。
+**实际业务推荐一个 full（全量索引）和一个 delta（累计增量索引）**，各自可以包含多个 segment。每轮 delta 覆盖当前 full 的数据截止位置之后的全部变更，发布时替换上轮 delta。具体流程与自定调度示例见[最佳实践](docs/guide/best-practices.md)。
 
 ```mermaid
 flowchart LR
@@ -82,10 +82,10 @@ fields := be_indexer.Schema{
 // 2. Build documents
 doc1 := be_indexer.NewDocument(1).AddConjunction(
     be_indexer.NewConjunction().Between("age", 18, 25).
-                                In("city", be_indexer.NewStrValues("beijing")),
+                                In("city", "beijing"),
 )
 doc2 := be_indexer.NewDocument(2).AddConjunction(
-    be_indexer.NewConjunction().NotIn("city", be_indexer.NewStrValues("rural")),
+    be_indexer.NewConjunction().NotIn("city", "rural"),
 )
 
 // 3. Build segment
@@ -110,7 +110,7 @@ BooleanEngine、CompositeEngine 和 Holder 支持按独立 Document 分数检索
 
 ```go
 // ids 按 signed DocID 严格递增。构建失败时保留已发布的旧分数。
-scores, err := be_indexer.NewBlockMaxScoreTable(ids, values)
+scores, err := be_indexer.NewScoreTable(ids, values)
 if err != nil {
     return err
 }
@@ -159,15 +159,14 @@ for _, m := range mutations {
 }
 deltaDesc, _ := delta.Build()
 
-// Publish snapshot
-manifest, _ := be_indexer.NewSnapshotManifest(be_indexer.SnapshotManifestRequest{
+// Validate artifacts under PUBLISH.lock and atomically switch CURRENT
+_, _ = be_indexer.Publish("/data/index", be_indexer.PublishRequest{
     IndexName:  "targeting",
     Generation: 202407010001,
     Fields:     fields,
     Full:       fullDesc,
     Deltas:     []be_indexer.DeltaIndexDescriptor{deltaDesc},
 })
-be_indexer.PublishManifest("/data/index", "manifest-1.json", manifest)
 ```
 
 ### Load & Serve
@@ -188,7 +187,7 @@ _ = holder.Reload()
 results, _ := holder.Retrieve(assignments)
 ```
 
-Manifest 引用是不可变的：`PublishManifest` 拒绝覆盖同名 manifest。`Holder.Reload` 在 CURRENT 引用未变化时直接返回，不会重新加载或 mmap segment。
+Manifest 引用是不可变的：`Publish` 与 `Rollback`、`CollectGarbage` 均通过 `PUBLISH.lock` 串行化互斥，活跃构建目录持有 `.build.lock` 防止被 GC 误删。`Holder.Reload` 在 CURRENT 引用未变化时直接返回；若在极短窗口内遇到刚被清理的文件（`ENOENT`），会自动重读 CURRENT 并重试一次。
 
 ---
 
@@ -202,7 +201,7 @@ EntryID = ConjID << 4 | incl/excl
         = [ K(8) | biasedDocID(44) | index(8) | reserved(3) | incl(1) ]
 ```
 
-`biasedDocID = uint64(docID + MaxDocID)` preserves signed `DocID` order within each K-group and groups all conjunctions of the same document contiguously. K occupies bits 56–63, so K-groups sort naturally and Top-K `BlockMaxScoreTable` pruning restarts only once per K-group (not per `(K, index)`). Hidden/matched documents can skip all remaining conjunctions of the same DocID in one jump via `DocNextEntryID(K, docID)`.
+`biasedDocID = uint64(docID + MaxDocID)` preserves signed `DocID` order within each K-group and groups all conjunctions of the same document contiguously. K occupies bits 56–63, so K-groups sort naturally and Top-K `ScoreTable` pruning restarts only once per K-group (not per `(K, index)`). Hidden/matched documents can skip all remaining conjunctions of the same DocID in one jump via `DocNextEntryID(K, docID)`.
 
 ### matchConjunctions: Single-Pass Multiway Merge
 
@@ -357,7 +356,7 @@ See **[docs/architecture/indexes/](docs/architecture/indexes/README.md)** for a 
 reference (when to use / when not, complexity, and on-disk layout) and a decision
 guide.
 
-Custom containers implement `IndexBuilder` / `IndexReader` and register at init. See `container/example/` for a complete template.
+Custom containers implement `IndexBuilder` / `IndexReader` / `IndexValidator` and register at init with `IndexDef.Match` for `ExplainDocument`. See [`examples/custom_container/`](examples/custom_container/), [`examples/extensions/`](examples/extensions/main.go), and the [Extension Guide](docs/guide/extensions.md).
 
 ---
 
@@ -371,7 +370,7 @@ Tokenizers convert typed values to string terms for the inverted index. The `Fie
 | `number` | exact integers (rejects fractional floats & uint64 overflow) | `"<int>"` | `"number"` |
 | `ext_range` | `=`, `>`, `>=`, `<`, `<=`, `Between` (query accepts scalar or slice) | int64 intervals / points | `"ext_range"` |
 | `ac_matcher` | pattern strings / query text | AC automaton refs | `"ac_matcher"` |
-| [`proximitygeo`](docs/architecture/indexes/proximitygeo.md) | `geo.GeoParam` / `geo.GeoQuery` | geohash covering cells (default container) | `"proximitygeo"` |
+| [`proximitygeo`](docs/architecture/indexes/proximitygeo.md) | `geo.GeoParam` / `geo.GeoQuery` (`container/geo`, built-in) | geohash covering cells (default container) | `"proximitygeo"` |
 
 Custom tokenizers implement `parser.ValueTokenizer` and register via `parser.RegisterValueTokenizer`; custom predicate encoders implement `parser.PredicateEncoder` and register via `parser.RegisterPredicateEncoder`.
 
@@ -415,6 +414,7 @@ go vet ./...
 - [Quick Start](docs/guide/quick-start.md) — end-to-end build & query walkthrough
 - [API Reference](docs/guide/api-reference.md) — package-level API
 - [Examples](docs/guide/examples.md) — recipes for common scenarios
+- **[Extension Guide](docs/guide/extensions.md)** — custom tokenizers, encoders (`container/geo`), custom containers & `ExplainDocument` extension contracts
 
 **架构与索引**
 - [Architecture](docs/architecture/overview.md) — layered design, ID encoding, retrieval

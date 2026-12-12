@@ -1,6 +1,6 @@
 # be_indexer 示例集合
 
-基础示例与 full/delta 示例有可执行版本：[example_test.go](../../example_test.go)，运行 `go test . -run Example`。
+基础示例与 full/delta 示例有可执行版本：[example_test.go](../../example_test.go)，运行 `go test . -run Example`。自定义容器、内置 Geo（`container/geo`）与 `ExplainDocument` 联动示例见 [examples/extensions/main.go](../../examples/extensions/main.go)（运行 `go run ./examples/extensions`）及 [扩展指南](extensions.md)。
 
 本文档包含了 `be_indexer` (读写分离/mmap版) 的各种使用示例，涵盖常见场景和高级用法。
 
@@ -55,7 +55,7 @@ func main() {
 	query := be_indexer.Assignments{"age": 20, "city": "beijing"}
 	collector := be_indexer.NewDocIDCollector() // This worker owns and reuses it.
 	collector.Reset()
-	if err := eng.RetrieveWithCollector(query, collector, be_indexer.WithStrictQuery()); err != nil {
+	if err := eng.RetrieveWithCollector(query, collector); err != nil {
 		panic(err)
 	}
 	owned := collector.Bitmap().Clone()
@@ -104,14 +104,14 @@ func main() {
         core.NewDocument(1001).AddConjunction(
             core.NewConjunction().
                 Between("age", 18, 25).
-                In("city", core.NewStrValues("beijing", "shanghai")).
-                In("is_vip", core.NewStrValues("true")),
+                In("city", "beijing", "shanghai").
+                In("is_vip", "true"),
         ),
         // 广告1002: 非VIP用户，排除农村地区
         core.NewDocument(1002).AddConjunction(
             core.NewConjunction().
-                In("is_vip", core.NewStrValues("false")).
-                NotIn("city", core.NewStrValues("rural")),
+                In("is_vip", "false").
+                NotIn("city", "rural"),
         ),
     }
 
@@ -177,12 +177,12 @@ func main() {
         // 促销规则
         core.NewDocument(8001).AddConjunction(
             core.NewConjunction().
-                In("content", core.NewStrValues("advertisement", "promotion", "marketing")),
+                In("content", "advertisement", "promotion", "marketing"),
         ),
         // 敏感词规则
         core.NewDocument(8002).AddConjunction(
             core.NewConjunction().
-                In("content", core.NewStrValues("spam", "fraud")),
+                In("content", "spam", "fraud"),
         ),
     }
 
@@ -244,7 +244,7 @@ func main() {
         // 规则 1: 只要不是 iOS 就展示 (纯 Exclude)
         core.NewDocument(9001).AddConjunction(
             core.NewConjunction().
-                NotIn("device", core.NewStrValues("ios")),
+                NotIn("device", "ios"),
         ),
     }
 
@@ -279,7 +279,7 @@ func main() {
 
 ## 全量+增量索引与在线服务
 
-本示例展示推荐的生产流程：全量构建 → 构建一个累计 delta → Manifest 发布 → 在线 mmap 服务。每轮 delta 包含当前 full 之后的全部累计变更，并替换上一轮 delta；一个 full 或 delta 均可包含多个 segment。发布与可选评估见[最佳实践](best-practices.md#10-索引合并与全量发布评估)。
+本示例展示推荐的生产流程：全量构建 → 构建一个累计 delta → `Publish` 原子发布 → 在线 mmap 服务。每轮 delta 包含当前 full 之后的全部累计变更，并替换上一轮 delta；一个 full 或 delta 均可包含多个 segment。发布与调度说明见[最佳实践](best-practices.md)。
 
 ```go
 package main
@@ -331,14 +331,10 @@ func main() {
 	if err != nil {
 		panic(err)
 	}
-	m, err := be_indexer.NewSnapshotManifest(be_indexer.SnapshotManifestRequest{
+	if _, err := be_indexer.Publish(root, be_indexer.PublishRequest{
 		IndexName: "example", Generation: 2, Fields: fields,
 		Full: fullDesc, Deltas: []be_indexer.DeltaIndexDescriptor{deltaDesc},
-	})
-	if err != nil {
-		panic(err)
-	}
-	if err := be_indexer.PublishManifest(root, "manifest-2.json", m); err != nil {
+	}); err != nil {
 		panic(err)
 	}
 	holder, err := be_indexer.NewIndexHolder(root, fields, be_indexer.LoaderOptions{SegmentLoad: be_indexer.SegmentLoadMmapVerify})

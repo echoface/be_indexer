@@ -98,7 +98,7 @@
             </div>
             <div class="panel panel-pad">
               <div class="small-head"><span class="h4">Encoder</span><span class="tag tag-indigo">value → term</span></div>
-              <p class="small muted"><code>default</code> 字符串恒等、<code>number</code> 整数、<code>ext_range</code> 区间、<code>proximitygeo</code> geohash 覆盖。编码失败会影响 Include 或 Exclude，生产建议开严格查询。</p>
+              <p class="small muted"><code>default</code> 字符串恒等、<code>number</code> 整数、<code>ext_range</code> 区间、<code>proximitygeo</code> geohash 覆盖。查询侧默认 fail-fast，编码与容器匹配错误会直接返回。</p>
             </div>
           </div>
 
@@ -479,16 +479,19 @@
     segment.RegisterIndex("my_index", segment.IndexDef{
         Reader:  newReaderFactory,
         Builder: newBuilderFactory,
+        // 供 ExplainDocument 使用；精确等值字典可直接复用 segment.ExactTermMatcher。
+        // 未声明时 ExplainDocument 会 fail-closed 返回 ErrExplainUnsupported，避免静默误判。
+        Match:   myRecordMatcher,
     })
     parser.RegisterPredicateEncoder("my_index", encoderFactory)
 }
 
-// 可选：在 SegmentReader 解析完所有 block 后做跨块校验。
+// 推荐：实现 IndexValidator 并调用 segment.ValidatePostingRef 做打开期跨块校验。
 func (r *myReader) Validate(ctx segment.BlockContext) error {
-    return nil
+    return segment.ValidatePostingRef(ctx.PostingBlock, r.sampleRef)
 }</code></pre>
           </div>
-          <p>完整模板见 <code>container/example/</code>；生产容器可参考 <code>container/fst/</code> 如何替换默认字典。自定义 Reader 的查询实现必须支持并发调用。</p>
+          <p>完整模板见 <code>examples/custom_container/</code> 与综合示例 <code>examples/extensions/</code>（<code>go run ./examples/extensions</code>）；生产容器可参考 <code>container/fst/</code>，内置地理编码器位于 <code>container/geo/</code>。编码器可额外实现 <code>parser.ExplainDetailFormatter</code> 定制人类可读诊断明细；自定义 Reader 的查询实现必须支持并发调用。</p>
 
           <div class="callout good">
             <span class="callout-icon">→</span>

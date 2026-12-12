@@ -54,7 +54,7 @@ go vet ./...
 - **`segment`**: 包含 `SegmentBuilder`（统一构建器：按 `SegmentBuilderOptions.MaxBufferBytes` 字节预算选择全内存或带缓冲的外部排序，支持 `PostingEncoding` 与 `FieldPostingEncodings` 选择 Raw 或 Block128 倒排块压缩，输出 Segment v6）和 `SegmentReader`（校验后读取；对齐的 little-endian posting、Block128 Skip Table、`FlatDict`、`RangeIndex` (`BEIRNG3`) 和 AC 数组均为零拷贝 mmap）。通过 `IndexReader`/`IndexBuilder` 接口 + `sync.RWMutex` 保护的 `RegisterIndex` 注册表支持可插拔索引容器（`default`、`ac_matcher`、`ext_range` 等）。
 - **`engine`**: 包含 `BooleanEngine`、`CompositeEngine`（共享一次查询编码，Top-K 优先跑 Delta 预热阈值）和 `matchConjunctions` 算法（支持 `WithContext`/`WithMaxSteps` 取消与步数护栏、Doc 级整组跳过）。通过 `SchemaCodec` 与零装箱 `core.QueryKey` 路由至 `ResolvedField.MatchQueryInto`。支持向前兼容的增量 Schema 演进（运行时 Schema 可为旧段 Schema 的超集）。
 - **`expr`**: 布尔 AST → DNF 编译器（支持 De Morgan 下推、同字段区间交集合并、矛盾子句剪枝与子句上限保护）。
-- **`oracle`**: 参考求值器与 Schema-aware `ExplainDocument` 诊断引擎。
+- **Schema-aware Explain**: `oracle.ExplainDocument` 不依赖具体 segment 文件，通过 `segment.IndexDef.Match`（`RecordMatcher`）提供精确诊断（未声明时 fail-closed 返回 `ErrExplainUnsupported`），并可通过 `parser.ExplainDetailFormatter` 扩展人类可读明细；见 [docs/guide/extensions.md](docs/guide/extensions.md)。
 - **`core`**: 处于依赖最底层，定义基础类型、ID 位元结构、游标算法、collector 和评分原语。`builder` 与 `engine` 均依赖 `parser` 和 `segment`，两者互不依赖；`parser` 不依赖 `segment`。
 
 ### 3. Error Handling
@@ -67,7 +67,7 @@ go vet ./...
 - **Collector Contract**: 普通 collector 每次查询只接收去重后的可见 DocID；显式实现 `DuplicateTolerantCollector` 可自行去重。`CollectStop` 终止整个 full/delta 查询。collector 由调用方独占并在复用前 Reset。
 - **Temporary Directory Ownership**: `SegmentBuilderOptions.TmpDir` 是调用方拥有的父目录。builder 只清理自己的私有子目录；构造成功后应 `defer Close()`，`Write()` 无论成功失败都会关闭并清理。
 - **Production Snapshot**: 业务推荐一个 full 和一个累计 delta，各自可包含多个 segment；每轮 delta 覆盖当前 full 之后的全部变更，发布时替换旧 delta。底层保留多个连续 delta 的支持。
-- **Index Maintenance Assessment**: 根包 `api_maintenance.go` 只提供是否合并 delta、重建并发布 full 的业务评估参考，不执行构建、发布或调度。`TimeSinceFullBuild` 明确定义为距当前 full 构建完成经过的时间，由业务提供。
+- **Snapshot Lifecycle & Locking**: 运行时仅通过 `Manifest.Stats()`（`ManifestStats`）与 `Holder.Manifest()`/`Holder.Generation()` 暴露事实数据供调用方自行决策合并/全量重建时机；`Publish`/`Rollback`/`CollectGarbage` 通过 `PUBLISH.lock` 串行化，活跃构建持有 `.build.lock` 防止误 GC。
 - **Limits**:
     - `DocID` 范围: `[-(2^43-1), 2^43-1]`
     - 单个 Document 的 Conjunction 数量限制: < 256
@@ -127,23 +127,33 @@ go vet ./...
 ## Code Structure
 ```text
 /
-├── api_*.go                # 按 document/query/score/build/segment/snapshot/maintenance 分组的公共 API
+├── api_*.go                # 按 document/query/score/build/segment/snapshot 分组的公共 L1 API
 ├── docs/                   # 规范性文档（契约见 Documentation Contract）
 │   ├── README.md           # 文档总索引
-│   ├── guide/              # 使用指南
+│   ├── guide/              # 使用指南（含 extensions.md 自定义容器与 Explain 扩展指南）
 │   ├── architecture/       # 当前架构与索引容器文档
 │   ├── design/             # 当前独立设计
 │   └── history/            # 归档设计与实施计划
+├── examples/               # 独立示例与扩展模板
+│   ├── custom_container/   # 自定义 container/encoder/IndexValidator/Match 扩展模板
+│   ├── extensions/         # 内置 geo + 自定义容器 + ExplainDocument 综合演示
+│   └── push_builder/       # Push-based builder + Publish + IndexHolder + GC 完整示例
+├── internal/               # 非导出内部包（不承诺外部兼容性）
+│   ├── filelock/           # PUBLISH.lock / .build.lock 跨平台文件锁
+│   ├── oracletest/         # DNF 参考求值器（仅测试用）
+│   ├── scoreprune/         # 内部竞争剪枝接口（ScorePruner / PrunableCollector）
+│   └── util/               # JSON / slice / type 内部辅助
 ├── builder/                # 离线构建，汇聚成 Segment
 │   ├── segment_build.go    # BuildSegmentFromDocs 逻辑
-│   ├── index_builder.go    # FullIndexBuilder, DeltaIndexBuilder
+│   ├── index_builder.go    # FullIndexBuilder, DeltaIndexBuilder, Publish
 │   └── delta.go            # DeltaPlan, Mutation types
 ├── engine/                 # 在线查询，执行布尔表达式匹配
 │   ├── boolean_engine.go   # BooleanEngine 与 matchConjunctions 算法
 │   └── composite_engine.go # CompositeEngine (full+delta merge)
-├── container/              # 包外容器与编码器
-│   ├── geo/                # proximitygeo: proximityhash 覆盖 cell → 纯 term 索引（无自定义容器）
-│   └── example/            # 自定义 container/encoder 扩展模板（含端到端测试）
+├── container/              # 内置索引容器与扩展能力
+│   ├── geo/                # proximitygeo: proximityhash 覆盖 cell → default term 索引（支持 ExplainDetailFormatter）
+│   ├── mph/                # Minimal perfect hash (CHD)
+│   └── fst/                # Finite state transducer (vellum)
 ├── segment/                # Mmap 存储结构管理
 │   ├── segment_builder.go  # SegmentBuilder (全内存 / 溢写外部排序)
 │   ├── segment_reader.go   # SegmentReader (mmap/heap backing)
@@ -158,11 +168,13 @@ go vet ./...
 │   ├── cursor.go           # FieldCursor, SliceIterator
 │   └── result_collector.go # DocIDCollector (roaring64)
 ├── loader/                 # 冷启动加载
-│   ├── loader.go           # OpenIndex, LoadSnapshot
+│   ├── loader.go           # OpenIndex, loadFullEngine
 │   └── holder.go           # Holder (atomic live-reload)
 ├── manifest/               # 快照元数据
 │   ├── manifest.go         # Manifest struct
-│   └── publish.go          # PublishManifest (atomic CURRENT)
+│   ├── publish.go          # PublishManifest, Rollback (atomic CURRENT under PUBLISH.lock)
+│   ├── gc.go               # CollectGarbage (fail-closed + .build.lock)
+│   └── stats.go            # ManifestStats, Manifest.Stats()
 └── parser/                 # 值分词器与 Schema 编解码
     ├── encoder.go          # SchemaCodec, EncodedRecord, EncodedQuery
     ├── number_tokenizer.go # NumberTokenizer

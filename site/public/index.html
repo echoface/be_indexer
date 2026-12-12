@@ -197,13 +197,13 @@
           <a class="card card-link reveal reveal-delay-1" href="./architecture.html#snapshot">
             <div class="card-top"><span class="icon-box violet"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M12 3v6M12 15v6M4 7l8 5 8-5M4 17l8-5 8 5"/><circle cx="12" cy="12" r="3"/></svg></span><span class="card-num">05</span></div>
             <h3 class="h4">增量 Schema + Full 复用热更新</h3>
-            <p>支持向前兼容新增字段，灰度上线无滚动死锁；<code>Holder.Reload</code> 自动按引用计数复用未变更的 Full 索引；附 <code>GCGenerations</code> 安全清理历史代。</p>
+            <p>支持向前兼容新增字段，灰度上线无滚动死锁；<code>Holder.Reload</code> 自动按引用计数复用未变更的 Full 索引；附 <code>CollectGarbage</code>（带构建锁保护）安全清理历史代。</p>
             <span class="card-arrow">看发布与回收 <span>→</span></span>
           </a>
           <a class="card card-link reveal reveal-delay-2" href="./topk.html">
             <div class="card-top"><span class="icon-box green"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M5 20V10M12 20V4M19 20v-7"/><path d="M3 20h18"/></svg></span><span class="card-num">06</span></div>
             <h3 class="h4">精确 Top K（Delta 优先预热）</h3>
-            <p>独立不可变 <code>BlockMaxScoreTable</code> 秒级刷新；Composite 层先扫 Delta 抬高阈值再剪枝 Full，不重建 Segment 即可响应出价与预估分波动。</p>
+            <p>独立不可变 <code>ScoreTable</code> 秒级刷新；Composite 层先扫 Delta 抬高阈值再剪枝 Full，不重建 Segment 即可响应出价与预估分波动。</p>
             <span class="card-arrow">看剪枝与延迟建堆 <span>→</span></span>
           </a>
         </div>
@@ -411,7 +411,7 @@
               <rect x="38" y="392" width="294" height="76" rx="8" class="box box-a"/>
               <text x="52" y="414" class="t">先验 eCPM / 出价 Sidecar</text>
               <text x="52" y="432" class="ts">Bid × 先验 pCTR / Pacing 系数（秒级刷新）</text>
-              <text x="52" y="450" class="tm">BlockMaxScoreTable · 无需重建 Segment</text>
+              <text x="52" y="450" class="tm">ScoreTable · 无需重建 Segment</text>
 
               <!-- MIDDLE CENTER: STAGE 1 MULTI-CHANNEL COARSE RETRIEVAL -->
               <rect x="372" y="152" width="442" height="332" rx="12" fill="rgba(255,253,247,.75)" stroke="rgba(120,110,95,.28)"/>
@@ -423,7 +423,7 @@
               <text x="406" y="218" class="t">通道 A · be_indexer 硬定向粗召（核心守门员）</text>
               <text x="782" y="218" class="tc" text-anchor="end">100% 精确布尔语义</text>
               <text x="406" y="238" class="ts">• K-Groups 单次多路归并：AND / OR / Exclude / Range / AC / Geo</text>
-              <text x="406" y="256" class="ts">• 可选 Exact Top-K（接入 BlockMaxScoreTable 按先验 eCPM 剪枝）</text>
+              <text x="406" y="256" class="ts">• 可选 Exact Top-K（接入 ScoreTable 按先验 eCPM 剪枝）</text>
               <text x="406" y="274" class="ts">• 产出 100% 满足广告主定向契约的候选 BitmapDocSet</text>
               <text x="406" y="292" class="tm">WithContext(5ms) · WithMaxSteps · Holder 零停顿热更新</text>
 
@@ -482,12 +482,12 @@
               <text x="38" y="528" class="t">为什么双塔向量召回不能替代 be_indexer？（分工边界）</text>
               <text x="38" y="552" class="ts">1. 商业契约零容错：广告主付费购买的“北京 + 18–35 岁 + 非竞品老客（Exclude）”属于硬约束；向量 ANN 近似检索无法保证 100% 不违约。</text>
               <text x="38" y="574" class="ts">2. 双塔协同模式 A（并行 + 合规交集）：be_indexer 产出全量合规候选 BitmapDocSet，直接过滤双塔/I2I 召回结果，保证每条送入精排的广告都合法。</text>
-              <text x="38" y="596" class="ts">3. 双塔协同模式 B（定向粗召 + 先验 Top-K）：be_indexer 挂载 BlockMaxScoreTable（静态 Bid×pCTR 先验）在粗召层直接截断 Top 1000，把 GPU 精排算力留给高潜广告。</text>
+              <text x="38" y="596" class="ts">3. 双塔协同模式 B（定向粗召 + 先验 Top-K）：be_indexer 挂载 ScoreTable（静态 Bid×pCTR 先验）在粗召层直接截断 Top 1000，把 GPU 精排算力留给高潜广告。</text>
               <text x="38" y="618" class="tc">4. 在线排障与演进：线上广告“为什么没召回？”→ ExplainDocument 逐子句诊断；新增定向维度 → Segment v6 增量 Schema 演进零停机灰度。</text>
             </svg>
           </div>
           <figcaption class="figure-caption">
-            <strong>核心分工：</strong><code>be_indexer</code> 承担广告系统中<strong>高并发、低延迟、100% 精确的布尔定向粗召与硬约束守门</strong>；双塔模型与深度精排专注语义泛化、兴趣匹配与 eCPM 预估。两者解耦部署、独立刷新（定向规则走 Full+Delta，先验分走 BlockMaxScoreTable，模型参数走双塔/精排服务）。
+            <strong>核心分工：</strong><code>be_indexer</code> 承担广告系统中<strong>高并发、低延迟、100% 精确的布尔定向粗召与硬约束守门</strong>；双塔模型与深度精排专注语义泛化、兴趣匹配与 eCPM 预估。两者解耦部署、独立刷新（定向规则走 Full+Delta，先验分走 ScoreTable，模型参数走双塔/精排服务）。
           </figcaption>
         </figure>
 
@@ -500,7 +500,7 @@
           <article class="card reveal reveal-delay-1">
             <div class="card-top"><span class="icon-box indigo">快</span><span class="card-num">算力护城河</span></div>
             <h3 class="h4">为 GPU 精排挡掉 99% 无效候选</h3>
-            <p>千万级在投计划经 <code>be_indexer</code> 单次归并 + 先验 eCPM <code>BlockMaxScoreTable</code> 剪枝，1–3 ms 内压到千级合规候选，显著降低粗排/精排集群成本。</p>
+            <p>千万级在投计划经 <code>be_indexer</code> 单次归并 + 先验 eCPM <code>ScoreTable</code> 剪枝，1–3 ms 内压到千级合规候选，显著降低粗排/精排集群成本。</p>
           </article>
           <article class="card reveal reveal-delay-2">
             <div class="card-top"><span class="icon-box green">稳</span><span class="card-num">生产运维</span></div>
@@ -620,7 +620,7 @@ fields := be_indexer.Schema{
 doc := be_indexer.NewDocument(1).AddConjunction(
     be_indexer.NewConjunction().
         Between("age", 18, 25).
-        In("city", be_indexer.NewStrValues("beijing")),
+        In("city", "beijing"),
 )
 
 // 3. 构建 Segment v6（可按需 opt-in 开启 Block128 块压缩）

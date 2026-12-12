@@ -6,20 +6,21 @@ import (
 	"testing"
 
 	"github.com/echoface/be_indexer/engine"
+	"github.com/echoface/be_indexer/manifest"
 )
 
 // newTestHolder builds a Holder wired to a fixed sequence of snapshots without
 // touching disk, so refcount/retire behavior can be tested in isolation.
 func newTestHolder() *Holder {
 	h := &Holder{}
-	h.cur.Store(newRefSnapshot(engine.NewCompositeEngine(&engine.IndexSnapshot{Generation: 1}), nil))
+	h.cur.Store(newRefSnapshot(engine.NewCompositeEngine(&engine.IndexSnapshot{Generation: 1}), nil, manifest.Manifest{Generation: 1}))
 	return h
 }
 
 // TestRefSnapshot_AcquireRelease verifies the basic count transitions and that
 // the engine is closed exactly when the count reaches zero after retire.
 func TestRefSnapshot_AcquireRelease(t *testing.T) {
-	rs := newRefSnapshot(engine.NewCompositeEngine(&engine.IndexSnapshot{}), nil)
+	rs := newRefSnapshot(engine.NewCompositeEngine(&engine.IndexSnapshot{}), nil, manifest.Manifest{})
 	if got := atomic.LoadInt32(&rs.refs); got != 1 {
 		t.Fatalf("initial refs = %d, want 1", got)
 	}
@@ -57,7 +58,7 @@ func TestHolderReloadRetiresOldSnapshot(t *testing.T) {
 
 	// Publish a new snapshot directly (bypassing disk OpenIndex) and retire old,
 	// mirroring Reload's publish-then-retire ordering.
-	newRef := newRefSnapshot(engine.NewCompositeEngine(&engine.IndexSnapshot{Generation: 2}), nil)
+	newRef := newRefSnapshot(engine.NewCompositeEngine(&engine.IndexSnapshot{Generation: 2}), nil, manifest.Manifest{Generation: 2})
 	h.cur.Store(newRef)
 	old.retire()
 
@@ -85,7 +86,7 @@ func TestHolderInFlightQueryDelaysRetire(t *testing.T) {
 	}
 
 	// Reload retires old while the query is still running.
-	newRef := newRefSnapshot(engine.NewCompositeEngine(&engine.IndexSnapshot{Generation: 2}), nil)
+	newRef := newRefSnapshot(engine.NewCompositeEngine(&engine.IndexSnapshot{Generation: 2}), nil, manifest.Manifest{Generation: 2})
 	h.cur.Store(newRef)
 	old.retire() // 2 -> 1, must NOT close yet
 	if got := atomic.LoadInt32(&old.refs); got != 1 {
@@ -131,7 +132,7 @@ func TestHolderReloadSoakRefcount(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		for gen := uint64(2); gen < 2000; gen++ {
-			newRef := newRefSnapshot(engine.NewCompositeEngine(&engine.IndexSnapshot{Generation: gen}), nil)
+			newRef := newRefSnapshot(engine.NewCompositeEngine(&engine.IndexSnapshot{Generation: gen}), nil, manifest.Manifest{Generation: gen})
 			old := h.currentRef()
 			h.cur.Store(newRef)
 			if old != nil {

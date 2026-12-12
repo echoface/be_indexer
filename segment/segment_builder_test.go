@@ -41,7 +41,7 @@ func TestSegmentBuilderSpillMatchesInMemory(t *testing.T) {
 		if spill {
 			sink = mustSegmentBuilder(t, buf, SegmentBuilderOptions{
 				MaxBufferBytes: 128,
-				TmpDir:                  t.TempDir(),
+				TmpDir:         t.TempDir(),
 			})
 		} else {
 			sink = NewInMemorySegmentBuilder(buf)
@@ -81,7 +81,7 @@ func TestSegmentBuilderSpillMatchesInMemory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	it, err := reader.GetPostingsByTerm("a", "1")
+	it, err := reader.getPostingsByTerm("a", "1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +122,7 @@ func TestSegmentBuilderACMatcherAcrossRuns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	iters, err := reader.MultiPatternSearch("keyword", "I love apple and banana")
+	iters, err := reader.multiPatternSearch("keyword", "I love apple and banana")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,8 +150,8 @@ func TestSegmentBuilderV5EmbedsWildcards(t *testing.T) {
 	buf := new(bytes.Buffer)
 	b := mustSegmentBuilder(t, buf, SegmentBuilderOptions{
 		MaxBufferBytes: 64,
-		TmpDir:                  t.TempDir(),
-		Wildcards:               core.Entries{30, 10},
+		TmpDir:         t.TempDir(),
+		Wildcards:      core.Entries{30, 10},
 	})
 	b.SetDocCount(2)
 	b.AddField("a", core.FieldOption{Encoder: "number"})
@@ -293,7 +293,7 @@ func TestSegmentBuilderSpillsAndCleansRuns(t *testing.T) {
 	buf := new(bytes.Buffer)
 	b := mustSegmentBuilder(t, buf, SegmentBuilderOptions{
 		MaxBufferBytes: 64,
-		TmpDir:                  runsDir,
+		TmpDir:         runsDir,
 	})
 	b.SetDocCount(2)
 	if err := b.AddField("a", core.FieldOption{Encoder: "number"}); err != nil {

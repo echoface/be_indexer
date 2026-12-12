@@ -48,7 +48,7 @@ func BenchmarkTopK(b *testing.B) {
 						}
 					}
 					dense := core.NewDenseScoreTable(1, values)
-					blocks, err := core.NewBlockMaxScoreTable(ids, values)
+					blocks, err := core.NewScoreTable(ids, values)
 					if err != nil {
 						b.Fatal(err)
 					}

@@ -88,7 +88,7 @@ type boundProbe struct {
 	threshold ScoredDoc
 }
 
-func (p *boundProbe) NextCompetitive(entry EntryID, threshold ScoredDoc, _ MissingScoreMode) EntryID {
+func (p *boundProbe) nextCompetitive(entry EntryID, threshold ScoredDoc, _ MissingScoreMode) EntryID {
 	p.calls++
 	p.threshold = threshold
 	return entry
@@ -104,7 +104,7 @@ func TestTopKFirstFullThreshold(t *testing.T) {
 			So(c.Add(id), ShouldEqual, CollectContinue)
 			_, full := c.Threshold()
 			So(full, ShouldBeFalse)
-			So(c.NextCandidate(entry), ShouldEqual, entry)
+			So(c.nextCandidate(entry), ShouldEqual, entry)
 		}
 		So(scores.calls, ShouldEqual, 0)
 		So(c.Count(), ShouldEqual, 2)
@@ -116,7 +116,7 @@ func TestTopKFirstFullThreshold(t *testing.T) {
 		threshold, full := c.Threshold()
 		So(full, ShouldBeTrue)
 		So(threshold, ShouldResemble, ScoredDoc{DocID: 20, Score: 1})
-		So(c.NextCandidate(entry), ShouldEqual, entry)
+		So(c.nextCandidate(entry), ShouldEqual, entry)
 		So(scores.calls, ShouldEqual, 1)
 		So(scores.threshold, ShouldResemble, threshold)
 
@@ -133,7 +133,7 @@ func TestTopKFirstFullThreshold(t *testing.T) {
 		c.Add(20)
 		_, full = c.Threshold()
 		So(full, ShouldBeFalse)
-		c.NextCandidate(entry)
+		c.nextCandidate(entry)
 		So(scores.calls, ShouldEqual, 1)
 		So(c.Scored(), ShouldResemble, []ScoredDoc{{DocID: 30, Score: 3}, {DocID: 20, Score: 1}})
 		c.Add(10)
@@ -166,7 +166,7 @@ func TestScoreTableSignedAndOwnership(t *testing.T) {
 		values := []float64{10, 1, 0, 3}
 		roaring, err := NewRoaringScoreTable(ids, values)
 		So(err, ShouldBeNil)
-		blocks, err := NewBlockMaxScoreTable(ids, values)
+		blocks, err := NewScoreTable(ids, values)
 		So(err, ShouldBeNil)
 		dense := NewDenseScoreTable(-10, values)
 		ids[0] = 100
@@ -183,12 +183,19 @@ func TestScoreTableSignedAndOwnership(t *testing.T) {
 				So(v, ShouldEqual, math.Abs(float64(id)))
 			}
 		}
-		_, err = NewBlockMaxScoreTable([]DocID{1, 1}, []float64{1, 2})
+		_, err = NewScoreTable([]DocID{1, 1}, []float64{1, 2})
 		So(err, ShouldNotBeNil)
-		_, err = NewBlockMaxScoreTable([]DocID{MaxDocID + 1}, []float64{1})
+		_, err = NewScoreTable([]DocID{MaxDocID + 1}, []float64{1})
 		So(err, ShouldNotBeNil)
-		_, err = NewBlockMaxScoreTable([]DocID{1}, nil)
+		_, err = NewScoreTable([]DocID{1}, nil)
 		So(err, ShouldNotBeNil)
+
+		nearMax := NewDenseScoreTable(math.MaxInt64-1, []float64{11, 22, 33})
+		v, ok := nearMax.Score(math.MaxInt64 - 1)
+		So(ok, ShouldBeTrue)
+		So(v, ShouldEqual, 11)
+		_, ok = nearMax.Score(math.MaxInt64 - 2)
+		So(ok, ShouldBeFalse)
 	})
 }
 
@@ -208,7 +215,7 @@ func TestBlockMaxCertifiedSkips(t *testing.T) {
 		values[10] = math.NaN()
 		values[20] = math.Inf(1)
 		values[30] = math.Inf(-1)
-		table, err := NewBlockMaxScoreTable(ids, values)
+		table, err := NewScoreTable(ids, values)
 		So(err, ShouldBeNil)
 		// Include unscored IDs and all the prefix boundary cases in a sorted
 		// synthetic posting. This oracle never consults the max-tree implementation.
@@ -232,7 +239,7 @@ func TestBlockMaxCertifiedSkips(t *testing.T) {
 				threshold.Score = math.Inf(1)
 			}
 			for _, mode := range []MissingScoreMode{MissingScoreZero, MissingScoreSkip} {
-				target := table.NextCompetitive(entry, threshold, mode)
+				target := table.nextCompetitive(entry, threshold, mode)
 				if target < entry {
 					t.Fatalf("backward target %x < %x", target, entry)
 				}
@@ -251,8 +258,8 @@ func TestBlockMaxCertifiedSkips(t *testing.T) {
 				}
 			}
 		}
-		So(table.NextCompetitive(EndEntryID, ScoredDoc{}, MissingScoreSkip), ShouldEqual, EndEntryID)
+		So(table.nextCompetitive(EndEntryID, ScoredDoc{}, MissingScoreSkip), ShouldEqual, EndEntryID)
 		// No allocation in the sidecar bound lookup, including prefix carry.
-		So(testing.AllocsPerRun(100, func() { table.NextCompetitive(entries[len(entries)-2], ScoredDoc{Score: 1}, MissingScoreSkip) }), ShouldEqual, 0)
+		So(testing.AllocsPerRun(100, func() { table.nextCompetitive(entries[len(entries)-2], ScoredDoc{Score: 1}, MissingScoreSkip) }), ShouldEqual, 0)
 	})
 }

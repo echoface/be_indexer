@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/echoface/be_indexer/util"
+	"github.com/echoface/be_indexer/internal/util"
 )
 
 type (

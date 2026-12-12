@@ -1,4 +1,4 @@
-package oracle_test
+package oracletest_test
 
 import (
 	"bytes"
@@ -8,7 +8,7 @@ import (
 	"github.com/echoface/be_indexer/builder"
 	"github.com/echoface/be_indexer/core"
 	"github.com/echoface/be_indexer/engine"
-	"github.com/echoface/be_indexer/oracle"
+	"github.com/echoface/be_indexer/internal/oracletest"
 	"github.com/echoface/be_indexer/segment"
 )
 
@@ -53,7 +53,7 @@ func TestOracleExcludeOnPresentValue(t *testing.T) {
 	}
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := oracle.MatchDocuments(docs, tt.q)
+			got, err := oracletest.MatchDocuments(docs, tt.q)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -102,7 +102,7 @@ func TestCompositeEngineMatchesOracleAfterMutationReplay(t *testing.T) {
 		{"a": 4, "b": 7},
 	}
 	for _, q := range queries {
-		want, err := oracle.MatchDocuments(latestDocs, q)
+		want, err := oracletest.MatchDocuments(latestDocs, q)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -83,7 +83,11 @@ func DecodeDocIDs(data []byte) ([]core.DocID, error) {
 	}
 	ids := make([]core.DocID, count)
 	for i := range ids {
-		ids[i] = core.DocID(binary.LittleEndian.Uint64(data[sidecarHeaderSize+i*8 : sidecarHeaderSize+(i+1)*8]))
+		id := core.DocID(binary.LittleEndian.Uint64(data[sidecarHeaderSize+i*8 : sidecarHeaderSize+(i+1)*8]))
+		if !core.ValidDocID(id) {
+			return nil, fmt.Errorf("invalid doc id %d in sidecar", id)
+		}
+		ids[i] = id
 	}
 	return ids, nil
 }

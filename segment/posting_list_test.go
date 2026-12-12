@@ -2,7 +2,6 @@ package segment
 
 import (
 	"bytes"
-	"strings"
 	"testing"
 
 	"github.com/echoface/be_indexer/core"
@@ -73,13 +72,18 @@ func TestFlatPostingListAlignment(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	checked := 0
 	for blockName, def := range reader.meta.BlockIndex {
-		if !strings.HasSuffix(blockName, "_postings") {
+		if def.Kind != BlockKindPostings {
 			continue
 		}
+		checked++
 		if def.Offset%8 != 0 {
 			t.Fatalf("posting block %s starts at unaligned file offset %d", blockName, def.Offset)
 		}
+	}
+	if checked == 0 {
+		t.Fatal("expected at least one postings block to check alignment")
 	}
 
 	// Header size invariant: EntryID array begins at offset 8 inside a list.

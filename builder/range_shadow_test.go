@@ -9,7 +9,7 @@ import (
 
 	"github.com/echoface/be_indexer/core"
 	"github.com/echoface/be_indexer/engine"
-	"github.com/echoface/be_indexer/oracle"
+	"github.com/echoface/be_indexer/internal/oracletest"
 	"github.com/echoface/be_indexer/segment"
 )
 
@@ -101,7 +101,7 @@ func TestRangeShadowAgainstOracle(t *testing.T) {
 		if err != nil {
 			t.Fatalf("retrieve q=%v: %v", q, err)
 		}
-		want, err := oracle.MatchDocuments(docs, q)
+		want, err := oracletest.MatchDocuments(docs, q)
 		if err != nil {
 			t.Fatalf("oracle q=%v: %v", q, err)
 		}

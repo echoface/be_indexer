@@ -1,11 +1,14 @@
 package manifest_test
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/echoface/be_indexer/internal/filelock"
 	"github.com/echoface/be_indexer/manifest"
 )
 
@@ -81,7 +84,7 @@ func TestGCGenerations(t *testing.T) {
 	freshTmp := mkDirWithTime("tmp/building-full-000100-new", freshTime)
 
 	// DryRun first
-	dry, err := manifest.GCGenerations(root, manifest.GCOptions{
+	dry, err := manifest.CollectGarbage(root, manifest.GCOptions{
 		KeepManifests: 2,
 		MinAge:        time.Hour,
 		DryRun:        true,
@@ -98,7 +101,7 @@ func TestGCGenerations(t *testing.T) {
 	}
 
 	// Real GC
-	rep, err := manifest.GCGenerations(root, manifest.GCOptions{
+	rep, err := manifest.CollectGarbage(root, manifest.GCOptions{
 		KeepManifests: 2,
 		MinAge:        time.Hour,
 		Now:           func() time.Time { return now },
@@ -121,5 +124,145 @@ func TestGCGenerations(t *testing.T) {
 		if _, err := os.Stat(kept); err != nil {
 			t.Fatalf("expected %s kept, stat err=%v", kept, err)
 		}
+	}
+}
+
+func TestCollectGarbage_ProtectsLockedBuildAndFailsClosedOnCorruptManifest(t *testing.T) {
+	root := t.TempDir()
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	oldTime := now.Add(-48 * time.Hour)
+
+	if err := os.MkdirAll(filepath.Join(root, "full", "full-000001"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	m := manifest.Manifest{
+		ManifestVersion: 1,
+		IndexName:       "gc-test",
+		Generation:      1,
+		SchemaHash:      "sha256:abc",
+		FormatVersion:   manifest.FormatVersionSegmentV6,
+		PostingEncoding: "conjid64-entryid64-v6",
+		Full: manifest.FullIndexDescriptor{
+			Generation:        1,
+			SnapshotWatermark: 10,
+			Path:              "full/full-000001",
+			Segments:          []manifest.SegmentDescriptor{{SegmentID: 0, File: "segment-000000.bei", Size: 16, Checksum: "sha256:s"}},
+		},
+	}
+	if err := manifest.PublishManifest(root, "manifest-000001.json", m); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create an aged active tmp/building-* holding .build.lock!
+	lockedTmp := filepath.Join(root, "tmp", "building-full-000002-active")
+	lk, err := filelock.LockBlocking(filepath.Join(lockedTmp, filelock.BuildLockFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lk.Unlock()
+	if err := os.Chtimes(lockedTmp, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+
+	rep, err := manifest.CollectGarbage(root, manifest.GCOptions{
+		KeepManifests: 1,
+		MinAge:        time.Hour,
+		Now:           func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("CollectGarbage failed: %v", err)
+	}
+	if len(rep.RemovedTmpDirs) != 0 {
+		t.Fatalf("GC removed locked active build dir: %v", rep.RemovedTmpDirs)
+	}
+	if _, err := os.Stat(lockedTmp); err != nil {
+		t.Fatalf("active locked tmp dir disappeared: %v", err)
+	}
+
+	// Once unlocked, aged orphaned tmp dir IS removed.
+	if err := lk.Unlock(); err != nil {
+		t.Fatal(err)
+	}
+	rep, err = manifest.CollectGarbage(root, manifest.GCOptions{
+		KeepManifests: 1,
+		MinAge:        time.Hour,
+		Now:           func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("CollectGarbage after unlock failed: %v", err)
+	}
+	if len(rep.RemovedTmpDirs) != 1 || rep.RemovedTmpDirs[0] != lockedTmp {
+		t.Fatalf("expected unlocked old tmp dir removed, got %v", rep.RemovedTmpDirs)
+	}
+
+	// Corrupt JSON inside manifests/ forces fail-closed error and deletes nothing.
+	if err := os.WriteFile(filepath.Join(root, "manifests", "corrupt.json"), []byte("{not-json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manifest.CollectGarbage(root, manifest.GCOptions{KeepManifests: 1, MinAge: time.Hour, Now: func() time.Time { return now }}); err == nil {
+		t.Fatal("expected CollectGarbage to fail closed on corrupt manifest")
+	}
+}
+
+func TestCollectGarbage_ConcurrentPublishAndGC(t *testing.T) {
+	root := t.TempDir()
+	mkFull := func(gen uint64) manifest.Manifest {
+		fullRel := fmt.Sprintf("full/full-%06d", gen)
+		fullDir := filepath.Join(root, fullRel)
+		if err := os.MkdirAll(fullDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(fullDir, "segment-000000.bei"), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return manifest.Manifest{
+			ManifestVersion: 1,
+			IndexName:       "conc",
+			Generation:      gen,
+			SchemaHash:      "sha256:abc",
+			FormatVersion:   manifest.FormatVersionSegmentV6,
+			PostingEncoding: "conjid64-entryid64-v6",
+			Full: manifest.FullIndexDescriptor{
+				Generation:        gen,
+				SnapshotWatermark: gen * 10,
+				Path:              fullRel,
+				Segments:          []manifest.SegmentDescriptor{{SegmentID: 0, File: "segment-000000.bei", Size: 1, Checksum: "sha256:x"}},
+			},
+		}
+	}
+	if err := manifest.PublishManifest(root, manifest.ManifestFileName(1), mkFull(1)); err != nil {
+		t.Fatal(err)
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for g := uint64(2); g <= 15; g++ {
+			if err := manifest.PublishManifest(root, manifest.ManifestFileName(g), mkFull(g)); err != nil {
+				t.Errorf("PublishManifest gen %d: %v", g, err)
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 10; i++ {
+			if _, err := manifest.CollectGarbage(root, manifest.GCOptions{KeepManifests: 2, MinAge: time.Nanosecond}); err != nil {
+				t.Errorf("CollectGarbage iter %d: %v", i, err)
+			}
+		}
+	}()
+	wg.Wait()
+
+	cur, err := os.ReadFile(filepath.Join(root, "CURRENT"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	name, _, err := manifest.ResolveManifestRef(root, string(cur))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "manifests", name)); err != nil {
+		t.Fatalf("CURRENT manifest %s was deleted under concurrent publish/GC: %v", name, err)
 	}
 }

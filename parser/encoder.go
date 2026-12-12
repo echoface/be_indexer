@@ -5,9 +5,10 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/echoface/be_indexer/core"
-	"github.com/echoface/be_indexer/util"
+	"github.com/echoface/be_indexer/internal/util"
 )
 
 // EncodedRecord is one build-side record produced from a Constraint.
@@ -27,6 +28,18 @@ type EncodedQuery = core.QueryKey
 // with zero per-call slice allocation.
 type AssignmentAppender interface {
 	AppendAssignment(value interface{}, dst []EncodedQuery) ([]EncodedQuery, error)
+}
+
+// ExplainDetailFormatter is an optional interface that a PredicateEncoder can
+// implement to customize the human-readable PredicateExplain.Detail string
+// emitted by ExplainDocument on both hits and misses.
+//
+// Truth invariance: ExplainDocument always computes hit/miss, PredicateStatus,
+// Satisfied, and MatchedDetails strictly from the container's registered
+// segment.RecordMatcher (IndexDef.Match). Returning "" preserves the default
+// Detail text generated from matchedDetails.
+type ExplainDetailFormatter interface {
+	FormatExplainDetail(expr *core.Constraint, rawAssignment any, records []EncodedRecord, queries []EncodedQuery, matchedDetails []string) string
 }
 
 // PredicateEncoder is the single translation boundary between business values
@@ -278,6 +291,12 @@ func (ACEncoder) EncodeConstraint(expr *core.Constraint) ([]EncodedRecord, error
 	patterns = util.DistinctString(patterns)
 	out := make([]EncodedRecord, 0, len(patterns))
 	for _, pattern := range patterns {
+		if pattern == "" {
+			return nil, fmt.Errorf("%w: ac_matcher empty pattern is not allowed", core.ErrEmptyConstraint)
+		}
+		if !utf8.ValidString(pattern) {
+			return nil, fmt.Errorf("ac_matcher pattern is not valid UTF-8")
+		}
 		out = append(out, EncodedRecord{Record: pattern})
 	}
 	return out, nil

@@ -7,7 +7,7 @@ import (
 	"sync"
 
 	"github.com/echoface/be_indexer/core"
-	"github.com/echoface/be_indexer/util"
+	"github.com/echoface/be_indexer/internal/util"
 )
 
 var (

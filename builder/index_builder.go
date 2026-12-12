@@ -4,14 +4,19 @@ import (
 	"bufio"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"hash"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
+	"time"
 
 	"github.com/RoaringBitmap/roaring/roaring64"
 	"github.com/echoface/be_indexer/core"
+	"github.com/echoface/be_indexer/internal/filelock"
 	"github.com/echoface/be_indexer/manifest"
 	"github.com/echoface/be_indexer/parser"
 	"github.com/echoface/be_indexer/segment"
@@ -31,9 +36,9 @@ var ErrGenerationExists = fmt.Errorf("target generation directory already exists
 // builder has been closed, poisoned by a fatal error, or already built.
 var ErrBuilderClosed = fmt.Errorf("index builder is closed")
 
-// ErrTooManyMutations is returned by DeltaIndexBuilder.AddMutation when the
-// accumulated mutation count exceeds the configured MaxMutations limit.
-var ErrTooManyMutations = fmt.Errorf("delta mutation count exceeds MaxMutations")
+// ErrTooManyChangedDocs is returned by DeltaIndexBuilder.AddMutation when the
+// compacted unique changed DocID count exceeds the configured MaxChangedDocs limit.
+var ErrTooManyChangedDocs = fmt.Errorf("delta changed doc count exceeds MaxChangedDocs")
 
 // BuildDirectoryOptions controls on-disk full/delta artifact generation.
 type BuildDirectoryOptions struct {
@@ -95,8 +100,18 @@ type DeltaIndexBuildOption struct {
 	Fields                 core.Schema
 	Options                BuildDirectoryOptions
 	FailMode               BuildFailMode
-	MaxMutations           int
+	MaxChangedDocs         int
 	OnSkip                 func(docID core.DocID, err error)
+}
+
+// PublishRequest describes a full+delta snapshot generation to publish.
+type PublishRequest struct {
+	IndexName      string
+	Generation     uint64
+	Fields         core.Schema
+	BuilderVersion string
+	Full           manifest.FullIndexDescriptor
+	Deltas         []manifest.DeltaIndexDescriptor
 }
 
 // SnapshotManifestRequest describes a complete publishable snapshot manifest.
@@ -238,6 +253,7 @@ func (s *segmentBuild) finish(tmpDir string, segIdx int) (manifest.SegmentDescri
 	if err := os.Rename(s.tmpName, path); err != nil {
 		return manifest.SegmentDescriptor{}, err
 	}
+	_ = manifest.SyncDirBestEffort(tmpDir)
 
 	checksum := "sha256:" + hex.EncodeToString(s.hasher.Sum(nil))
 	return manifest.SegmentDescriptor{
@@ -270,11 +286,12 @@ func (s *segmentBuild) abort() {
 // --------------------------------------------------------------------------------
 
 type FullIndexBuilder struct {
-	opt      FullIndexBuildOption
-	codec    *parser.SchemaCodec
-	relPath  string
-	finalDir string
-	tmpDir   string
+	opt       FullIndexBuildOption
+	codec     *parser.SchemaCodec
+	relPath   string
+	finalDir  string
+	tmpDir    string
+	buildLock *filelock.Lock
 
 	maxDocsPerSegment int
 
@@ -316,7 +333,7 @@ func NewFullIndexBuilder(opt FullIndexBuildOption) (*FullIndexBuilder, error) {
 	if err := ensureGenerationAbsent(finalDir); err != nil {
 		return nil, err
 	}
-	tmpDir, err := makeBuildTmpDir(opt.Root, "building-full", opt.Generation)
+	tmpDir, buildLock, err := makeBuildTmpDir(opt.Root, "building-full", opt.Generation)
 	if err != nil {
 		return nil, err
 	}
@@ -332,6 +349,7 @@ func NewFullIndexBuilder(opt FullIndexBuildOption) (*FullIndexBuilder, error) {
 		relPath:           relPath,
 		finalDir:          finalDir,
 		tmpDir:            tmpDir,
+		buildLock:         buildLock,
 		maxDocsPerSegment: maxDocs,
 		state:             stateAccepting,
 		seenDocs:          roaring64.New(),
@@ -412,9 +430,10 @@ func (b *FullIndexBuilder) Build() (manifest.FullIndexDescriptor, error) {
 		return manifest.FullIndexDescriptor{}, b.fatal(fmt.Errorf("full documents are required"))
 	}
 
-	if err := publishBuiltDir(b.tmpDir, b.finalDir); err != nil {
+	if err := publishBuiltDir(b.opt.Root, b.tmpDir, b.finalDir, b.buildLock); err != nil {
 		return manifest.FullIndexDescriptor{}, b.fatal(err)
 	}
+	b.buildLock = nil
 	b.state = stateBuilt
 
 	return manifest.FullIndexDescriptor{
@@ -423,6 +442,13 @@ func (b *FullIndexBuilder) Build() (manifest.FullIndexDescriptor, error) {
 		Path:              b.relPath,
 		Segments:          b.segments,
 	}, nil
+}
+
+func (b *FullIndexBuilder) releaseBuildLock() {
+	if b.buildLock != nil {
+		_ = b.buildLock.Unlock()
+		b.buildLock = nil
+	}
 }
 
 func (b *FullIndexBuilder) Close() error {
@@ -435,11 +461,13 @@ func (b *FullIndexBuilder) Close() error {
 		b.curSeg = nil
 	}
 	if b.state == stateBuilt {
+		b.releaseBuildLock()
 		return nil
 	}
 	if b.state == stateAccepting {
 		b.state = stateClosed
 	}
+	b.releaseBuildLock()
 	return os.RemoveAll(b.tmpDir)
 }
 
@@ -463,6 +491,7 @@ func (b *FullIndexBuilder) fatal(err error) error {
 		b.curSeg.abort()
 		b.curSeg = nil
 	}
+	b.releaseBuildLock()
 	_ = os.RemoveAll(b.tmpDir)
 	return err
 }
@@ -495,7 +524,7 @@ type DeltaIndexBuilder struct {
 	codec     *parser.SchemaCodec
 	relPath   string
 	finalDir  string
-	mutations []Mutation
+	latest    map[core.DocID]Mutation
 	skipped   int
 	state     builderState
 	fatalErr  error
@@ -535,8 +564,22 @@ func NewDeltaIndexBuilder(opt DeltaIndexBuildOption) (*DeltaIndexBuilder, error)
 		codec:    codec,
 		relPath:  relPath,
 		finalDir: finalDir,
+		latest:   make(map[core.DocID]Mutation),
 		state:    stateAccepting,
 	}, nil
+}
+
+func (b *DeltaIndexBuilder) handleMutationError(docID core.DocID, err error) error {
+	if b.opt.FailMode == FailSkip {
+		b.skipped++
+		if b.opt.OnSkip != nil {
+			b.opt.OnSkip(docID, err)
+		}
+		return nil
+	}
+	b.state = statePoisoned
+	b.fatalErr = err
+	return err
 }
 
 func (b *DeltaIndexBuilder) AddMutation(m Mutation) error {
@@ -544,23 +587,29 @@ func (b *DeltaIndexBuilder) AddMutation(m Mutation) error {
 		return ErrBuilderClosed
 	}
 	if err := validateMutation(m); err != nil {
-		if b.opt.FailMode == FailSkip {
-			b.skipped++
-			if b.opt.OnSkip != nil {
-				b.opt.OnSkip(m.DocID, err)
-			}
-			return nil
+		return b.handleMutationError(m.DocID, err)
+	}
+	if m.Op == MutationUpsert {
+		if _, err := encodeDocument(b.codec, m.Document, b.opt.Options.normalizeOptions()); err != nil {
+			return b.handleMutationError(m.DocID, err)
 		}
-		b.state = statePoisoned
-		b.fatalErr = err
-		return err
 	}
-	if b.opt.MaxMutations > 0 && len(b.mutations) >= b.opt.MaxMutations {
+	prev, exists := b.latest[m.DocID]
+	if !exists && b.opt.MaxChangedDocs > 0 && len(b.latest) >= b.opt.MaxChangedDocs {
 		b.state = statePoisoned
-		b.fatalErr = ErrTooManyMutations
-		return ErrTooManyMutations
+		b.fatalErr = ErrTooManyChangedDocs
+		return ErrTooManyChangedDocs
 	}
-	b.mutations = append(b.mutations, m)
+	if !exists || m.Version >= prev.Version {
+		if m.Op == MutationUpsert {
+			docCopy := *m.Document
+			docCopy.Version = m.Version
+			m.Document = &docCopy
+		} else {
+			m.Document = nil
+		}
+		b.latest[m.DocID] = m
+	}
 	return nil
 }
 
@@ -575,14 +624,9 @@ func (b *DeltaIndexBuilder) Build() (manifest.DeltaIndexDescriptor, error) {
 		return manifest.DeltaIndexDescriptor{}, ErrBuilderClosed
 	}
 
-	plan, err := BuildDeltaPlan(b.mutations)
-	if err != nil {
-		b.state = statePoisoned
-		b.fatalErr = err
-		return manifest.DeltaIndexDescriptor{}, err
-	}
+	plan := buildDeltaPlanFromMap(b.latest)
 
-	tmpDir, err := makeBuildTmpDir(b.opt.Root, "building-delta", b.opt.Generation)
+	tmpDir, buildLock, err := makeBuildTmpDir(b.opt.Root, "building-delta", b.opt.Generation)
 	if err != nil {
 		b.state = statePoisoned
 		b.fatalErr = err
@@ -591,6 +635,10 @@ func (b *DeltaIndexBuilder) Build() (manifest.DeltaIndexDescriptor, error) {
 	fail := func(e error) (manifest.DeltaIndexDescriptor, error) {
 		b.state = statePoisoned
 		b.fatalErr = e
+		if buildLock != nil {
+			_ = buildLock.Unlock()
+			buildLock = nil
+		}
 		_ = os.RemoveAll(tmpDir)
 		return manifest.DeltaIndexDescriptor{}, e
 	}
@@ -607,9 +655,11 @@ func (b *DeltaIndexBuilder) Build() (manifest.DeltaIndexDescriptor, error) {
 	if err != nil {
 		return fail(err)
 	}
-	if err := publishBuiltDir(tmpDir, b.finalDir); err != nil {
+	if err := publishBuiltDir(b.opt.Root, tmpDir, b.finalDir, buildLock); err != nil {
 		return fail(err)
 	}
+	buildLock = nil
+	b.latest = nil
 	b.state = stateBuilt
 
 	return manifest.DeltaIndexDescriptor{
@@ -632,7 +682,7 @@ func (b *DeltaIndexBuilder) Close() error {
 		return nil
 	}
 	b.closeOnce = true
-	b.mutations = nil
+	b.latest = nil
 	if b.state == stateAccepting {
 		b.state = stateClosed
 	}
@@ -644,6 +694,33 @@ func (b *DeltaIndexBuilder) SkippedCount() int { return b.skipped }
 // --------------------------------------------------------------------------------
 // Snapshot manifest
 // --------------------------------------------------------------------------------
+
+// Publish builds a validated snapshot manifest, checks that all referenced
+// full/delta artifacts exist under root, creates manifests/manifest-XXXXXX.json,
+// and atomically updates CURRENT under PUBLISH.lock.
+func Publish(root string, req PublishRequest) (manifest.Manifest, error) {
+	if root == "" {
+		return manifest.Manifest{}, fmt.Errorf("index root is required")
+	}
+	if req.Generation == 0 {
+		return manifest.Manifest{}, fmt.Errorf("generation is required")
+	}
+	m, err := NewSnapshotManifest(SnapshotManifestRequest{
+		IndexName:      req.IndexName,
+		Generation:     req.Generation,
+		Fields:         req.Fields,
+		BuilderVersion: req.BuilderVersion,
+		Full:           req.Full,
+		Deltas:         req.Deltas,
+	})
+	if err != nil {
+		return manifest.Manifest{}, err
+	}
+	if err := manifest.PublishVerifiedManifest(root, manifest.ManifestFileName(req.Generation), m); err != nil {
+		return manifest.Manifest{}, err
+	}
+	return m, nil
+}
 
 // NewSnapshotManifest creates and validates a serving snapshot manifest (v6),
 // embedding canonical Fields so readers can perform additive schema evolution.
@@ -673,6 +750,7 @@ func NewSnapshotManifest(req SnapshotManifestRequest) (manifest.Manifest, error)
 		FormatVersion:   formatVersion,
 		PostingEncoding: postingEncoding,
 		BuilderVersion:  req.BuilderVersion,
+		CreatedAtUnix:   time.Now().Unix(),
 		Full:            req.Full,
 		Deltas:          req.Deltas,
 	}
@@ -751,12 +829,21 @@ func generationDir(prefix string, generation uint64) string {
 	return fmt.Sprintf("%s-%06d", prefix, generation)
 }
 
-func makeBuildTmpDir(root, prefix string, generation uint64) (string, error) {
+func makeBuildTmpDir(root, prefix string, generation uint64) (string, *filelock.Lock, error) {
 	tmpRoot := filepath.Join(root, "tmp")
 	if err := os.MkdirAll(tmpRoot, 0o755); err != nil {
-		return "", err
+		return "", nil, err
 	}
-	return os.MkdirTemp(tmpRoot, fmt.Sprintf("%s-%06d-*", prefix, generation))
+	tmpDir, err := os.MkdirTemp(tmpRoot, fmt.Sprintf("%s-%06d-*", prefix, generation))
+	if err != nil {
+		return "", nil, err
+	}
+	lk, err := filelock.LockBlocking(filepath.Join(tmpDir, filelock.BuildLockFileName))
+	if err != nil {
+		_ = os.RemoveAll(tmpDir)
+		return "", nil, err
+	}
+	return tmpDir, lk, nil
 }
 
 func ensureGenerationAbsent(finalDir string) error {
@@ -768,8 +855,23 @@ func ensureGenerationAbsent(finalDir string) error {
 	return nil
 }
 
-func publishBuiltDir(tmpDir, finalDir string) error {
-	if err := os.MkdirAll(filepath.Dir(finalDir), 0o755); err != nil {
+func publishBuiltDir(root, tmpDir, finalDir string, buildLock *filelock.Lock) error {
+	pubLock, err := manifest.LockPublish(root)
+	if err != nil {
+		return err
+	}
+	defer pubLock.Unlock()
+
+	_ = os.RemoveAll(filepath.Join(tmpDir, ".runs"))
+	_ = os.RemoveAll(filepath.Join(tmpDir, ".wildcard-runs"))
+	if buildLock != nil {
+		_ = buildLock.Unlock()
+	}
+	_ = os.Remove(filepath.Join(tmpDir, filelock.BuildLockFileName))
+	_ = manifest.SyncDirBestEffort(tmpDir)
+
+	parent := filepath.Dir(finalDir)
+	if err := os.MkdirAll(parent, 0o755); err != nil {
 		return err
 	}
 	if _, err := os.Stat(finalDir); err == nil {
@@ -777,5 +879,12 @@ func publishBuiltDir(tmpDir, finalDir string) error {
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	return os.Rename(tmpDir, finalDir)
+	if err := os.Rename(tmpDir, finalDir); err != nil {
+		if errors.Is(err, fs.ErrExist) || errors.Is(err, syscall.EEXIST) || errors.Is(err, syscall.ENOTEMPTY) {
+			return fmt.Errorf("%w: %s", ErrGenerationExists, finalDir)
+		}
+		return err
+	}
+	_ = manifest.SyncDirBestEffort(parent)
+	return nil
 }

@@ -26,6 +26,7 @@ var (
 	ErrUnknownContainer         = errors.New("unknown field container")
 	ErrUnsupportedPredicate     = errors.New("unsupported predicate")
 	ErrUnknownQueryField        = errors.New("unknown query field")
+	ErrEmptyConstraint          = errors.New("empty constraint")
 	ErrFieldIndexMissing        = errors.New("field index missing")
 	ErrNilResultCollector       = errors.New("result collector is nil")
 	ErrDuplicateResultCollector = errors.New("cannot specify collector twice")
@@ -118,7 +119,7 @@ type ResultCollector interface {
 
 // DuplicateTolerantCollector can consume repeated DocIDs without changing its
 // result or consuming additional quota. Returning true avoids the engine's
-// deduplication set. This capability is independent of CompetitiveCollector:
+// deduplication set. This capability is independent of score-based pruning:
 // accepting duplicates does not authorize score-based skipping or early stop.
 type DuplicateTolerantCollector interface {
 	ResultCollector
@@ -137,11 +138,11 @@ type RetrieveObserver interface {
 	OnCursorInit(fieldCount int)
 }
 
-// FieldErrorObserver is an OPTIONAL extension of RetrieveObserver. When an
-// observer also implements it, the engine reports per-field query errors
-// (encoder or container lookup failures) through OnFieldError so callers can
-// distinguish a genuine no-match from a skipped error even in lenient mode.
-// Existing observers that do not implement it keep working unchanged.
+// FieldErrorObserver is an OPTIONAL extension of RetrieveObserver. When
+// WithSkipInvalidFields is enabled and an observer implements this interface,
+// the engine reports skipped known-field assignment encoding errors through
+// OnFieldError so callers can monitor dirty request payloads. Existing observers
+// that do not implement it keep working unchanged.
 type FieldErrorObserver interface {
 	OnFieldError(field FieldName, err error)
 }
@@ -158,11 +159,13 @@ type RetrieveContext struct {
 	// MaxSteps caps the number of matchConjunctions loop iterations; <= 0 disables.
 	// Exceeding MaxSteps aborts retrieval with ErrQueryStepLimitExceeded.
 	MaxSteps int
-	// StrictQuery controls how per-field query errors (encoder or container
-	// lookup failures) are handled. Default (false) is lenient: an errored field
-	// is skipped and retrieval continues. When
-	// true, the first field error aborts retrieval and is returned to the caller.
-	StrictQuery bool
+	// SkipInvalidFields controls how known-field assignment encoding errors are
+	// handled. Default (false) is fail-fast: any assignment encoding error aborts
+	// retrieval and returns an error. When true, fields whose assignment fails
+	// EncodeAssignment are treated as absent (suppressing Includes and bypassing
+	// Excludes) and reported via FieldErrorObserver. Container MatchQuery errors
+	// always fail retrieval regardless of this option.
+	SkipInvalidFields bool
 	// DisableScorePruning preserves exact scored Top K but uses only Boolean
 	// skips. It can be cheaper for highly selective queries or weak score bounds.
 	DisableScorePruning bool

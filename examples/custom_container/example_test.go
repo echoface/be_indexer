@@ -1,20 +1,20 @@
-package example_test
+package custom_container_test
 
 import (
 	"bytes"
+	"encoding/binary"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/smartystreets/goconvey/convey"
 
 	be_indexer "github.com/echoface/be_indexer"
-	"github.com/echoface/be_indexer/container/example"
 	"github.com/echoface/be_indexer/core"
+	example "github.com/echoface/be_indexer/examples/custom_container"
 	"github.com/echoface/be_indexer/segment"
 )
 
-// mustWritePL serializes a posting list for tests, failing on the (unreachable
-// for test-sized inputs) overflow error.
 func mustWritePL(t *testing.T, entries core.Entries) []byte {
 	t.Helper()
 	b, err := segment.EncodeFlatPostingList(entries)
@@ -43,7 +43,7 @@ func buildPrefix(b *example.PrefixBuilder) ([]byte, error) {
 }
 
 func TestContainerRoundTrip(t *testing.T) {
-	convey.Convey("builder → bytes → reader → retrieve", t, func() {
+	convey.Convey("builder -> bytes -> reader -> retrieve", t, func() {
 		eidA := core.NewEntryID(core.NewConjID(101, 0, 1), true)
 		eidB := core.NewEntryID(core.NewConjID(102, 0, 1), true)
 
@@ -84,10 +84,21 @@ func TestContainerRoundTrip(t *testing.T) {
 			convey.So(err, convey.ShouldNotBeNil)
 		})
 
-		convey.Convey("truncated blob is an error", func() {
+		convey.Convey("truncated or malformed blob is an error", func() {
 			_, err := example.NewPrefixReader(blob[:len(blob)-3])
 			convey.So(err, convey.ShouldNotBeNil)
 			_, err = example.NewPrefixReader([]byte{1})
+			convey.So(err, convey.ShouldNotBeNil)
+
+			// Huge count header must fail without OOM allocation.
+			var huge [4]byte
+			binary.LittleEndian.PutUint32(huge[:], ^uint32(0))
+			_, err = example.NewPrefixReader(huge[:])
+			convey.So(err, convey.ShouldNotBeNil)
+
+			// Trailing bytes must fail.
+			withTrailing := append(append([]byte(nil), blob...), 0x00)
+			_, err = example.NewPrefixReader(withTrailing)
 			convey.So(err, convey.ShouldNotBeNil)
 		})
 	})
@@ -105,10 +116,6 @@ func retrieve(t *testing.T, eng *be_indexer.Engine, assigns be_indexer.Assignmen
 	return ids
 }
 
-// TestExtensionEndToEnd guards the full custom-container chain for library
-// users: RegisterPredicateEncoder + RegisterIndex → doc_exporter default
-// branch → segment container block → SegmentReader load → engine
-// default branch → IndexQuery → MatchQuery.
 func TestExtensionEndToEnd(t *testing.T) {
 	fields := be_indexer.Schema{
 		"path": {IndexType: example.IndexName},
@@ -142,7 +149,9 @@ func TestExtensionEndToEnd(t *testing.T) {
 
 	convey.Convey("extension e2e", t, func() {
 		convey.Convey("container block exists and answers directly", func() {
-			iters, err := reader.IndexQuery("path", example.IndexName, core.StringQueryKey("/api/v1"))
+			resolved, ok := reader.ResolveField("path")
+			convey.So(ok, convey.ShouldBeTrue)
+			iters, err := resolved.MatchQuery(example.IndexName, core.StringQueryKey("/api/v1"))
 			convey.So(err, convey.ShouldBeNil)
 			convey.So(len(iters), convey.ShouldEqual, 1)
 		})
@@ -163,4 +172,92 @@ func TestExtensionEndToEnd(t *testing.T) {
 			convey.So(got, convey.ShouldResemble, []be_indexer.DocID{1, 3, 4})
 		})
 	})
+}
+
+func TestValidatePostingRefCatchCorruptBlock(t *testing.T) {
+	pl := mustWritePL(t, core.Entries{core.NewEntryID(core.NewConjID(1, 0, 1), true)})
+
+	cb := example.NewPrefixBuilder(segment.BuilderEnv{})
+	// Point past end of postingBlock.
+	cb.AddPosting("/bad", segment.PostingRef{Offset: uint64(len(pl) + 16), Count: 1})
+	blob, err := buildPrefix(cb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cr, err := example.NewPrefixReader(blob)
+	if err != nil {
+		t.Fatal(err)
+	}
+	validator, ok := cr.(segment.IndexValidator)
+	if !ok {
+		t.Fatal("PrefixIndex must implement segment.IndexValidator")
+	}
+	if err := validator.Validate(segment.BlockContext{PostingBlock: pl}); err == nil {
+		t.Fatal("expected Validate to fail on out-of-range PostingRef")
+	}
+}
+
+func TestBlock128AndExplainParity(t *testing.T) {
+	fields := be_indexer.Schema{
+		"path": {IndexType: example.IndexName, Encoder: example.IndexName},
+	}
+	// >128 docs hitting "/api" triggers Block128 posting encoding automatically.
+	docs := make([]*be_indexer.Document, 0, 200)
+	for i := 1; i <= 200; i++ {
+		docs = append(docs, be_indexer.NewDocument(be_indexer.DocID(i)).AddConjunction(
+			be_indexer.NewConjunction().
+				In("path", "/api").
+				NotIn("path", "/api/admin"),
+		))
+	}
+	var buf bytes.Buffer
+	err := be_indexer.BuildSegment(&buf, fields, docs, be_indexer.BuildSegmentOptions{
+		PostingEncoding: be_indexer.PostingEncodingBlock128,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader, err := be_indexer.NewSegmentReader(buf.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng, err := be_indexer.NewEngine(fields, []*be_indexer.SegmentReader{reader})
+	if err != nil {
+		_ = reader.Close()
+		t.Fatal(err)
+	}
+	defer eng.Close()
+
+	// Hit case
+	got := retrieve(t, eng, be_indexer.Assignments{"path": "/api/v1/users"})
+	if len(got) != 200 {
+		t.Fatalf("expected 200 docs, got %d", len(got))
+	}
+	expHit, err := be_indexer.ExplainDocument(fields, docs[0], be_indexer.Assignments{"path": "/api/v1/users"})
+	if err != nil || !expHit.Valid || !expHit.Matched {
+		t.Fatalf("expected ExplainDocument match, got err=%v exp=%s", err, expHit.String())
+	}
+
+	// Miss case uses custom miss FormatExplainDetail
+	gotMiss := retrieve(t, eng, be_indexer.Assignments{"path": "/static/app.js"})
+	if len(gotMiss) != 0 {
+		t.Fatalf("expected 0 docs, got %d", len(gotMiss))
+	}
+	expMiss, err := be_indexer.ExplainDocument(fields, docs[0], be_indexer.Assignments{"path": "/static/app.js"})
+	if err != nil || !expMiss.Valid || expMiss.Matched {
+		t.Fatalf("expected ExplainDocument miss, got err=%v exp=%s", err, expMiss.String())
+	}
+	if !strings.Contains(expMiss.String(), "no prefix match") {
+		t.Fatalf("expected custom miss detail in:\n%s", expMiss.String())
+	}
+
+	// Exclude veto case
+	gotVeto := retrieve(t, eng, be_indexer.Assignments{"path": "/api/admin/panel"})
+	if len(gotVeto) != 0 {
+		t.Fatalf("expected 0 docs on exclude veto, got %d", len(gotVeto))
+	}
+	expVeto, err := be_indexer.ExplainDocument(fields, docs[0], be_indexer.Assignments{"path": "/api/admin/panel"})
+	if err != nil || !expVeto.Valid || expVeto.Matched {
+		t.Fatalf("expected ExplainDocument veto, got err=%v exp=%s", err, expVeto.String())
+	}
 }

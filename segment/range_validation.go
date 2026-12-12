@@ -19,7 +19,7 @@ func (ri *RangeIndex) validate() error {
 			return fmt.Errorf("range posting offset out of range or unaligned: %d", start)
 		}
 		count := binary.LittleEndian.Uint32(ri.postings[start : start+4])
-		return validatePostingRef(ri.postings, PostingRef{Offset: start, Count: count})
+		return ValidatePostingRef(ri.postings, PostingRef{Offset: start, Count: count})
 	}
 	for i, key := range ri.pointKeys {
 		if i > 0 && key <= ri.pointKeys[i-1] {

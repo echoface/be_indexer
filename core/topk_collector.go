@@ -5,6 +5,7 @@ import (
 	"sort"
 
 	"github.com/RoaringBitmap/roaring/roaring64"
+	"github.com/echoface/be_indexer/internal/scoreprune"
 )
 
 // MissingScoreMode controls how TopKCollector treats absent (including NaN) scores.
@@ -17,14 +18,6 @@ const (
 	MissingScoreSkip
 )
 
-// CompetitiveCollector may skip an EntryID interval before Boolean evaluation.
-// NextCandidate must return a target >= entry and certify that no document in
-// [entry, target) can improve the result. EndEntryID certifies completion.
-type CompetitiveCollector interface {
-	ResultCollector
-	NextCandidate(entry EntryID) EntryID
-}
-
 // TopKCollector keeps k unique documents. A scored collector traverses until
 // exhaustion or a proven score bound; filling its heap alone NEVER permits
 // early termination. A nil source retains the legacy first-k-hit behavior.
@@ -35,7 +28,7 @@ type CompetitiveCollector interface {
 type TopKCollector struct {
 	k       int
 	scores  ScoreSource
-	bounds  CompetitiveScoreSource
+	bounds  competitiveScoreSource
 	missing MissingScoreMode
 	seen    *roaring64.Bitmap // legacy unscored first-k mode only
 	docs    []ScoredDoc       // append-only until full; then worst rank at the root
@@ -62,7 +55,7 @@ func (*TopKCollector) AcceptsDuplicates() bool { return true }
 // be immutable for the entire query. Take AtomicScoreSource.Snapshot once here.
 func (c *TopKCollector) Reset(scores ScoreSource) {
 	c.scores = scores
-	c.bounds, _ = scores.(CompetitiveScoreSource)
+	c.bounds, _ = scores.(competitiveScoreSource)
 	c.docs = c.docs[:0]
 	c.members.clear()
 	c.seen.Clear()
@@ -146,7 +139,13 @@ func (c *TopKCollector) Threshold() (ScoredDoc, bool) {
 	return c.docs[0], true
 }
 
-func (c *TopKCollector) NextCandidate(entry EntryID) EntryID {
+// NextCompetitiveCandidate implements the sealed internal scoreprune.Competitive
+// contract used by engine retrieval loops for score-bounded EntryID skips.
+func (c *TopKCollector) NextCompetitiveCandidate(_ scoreprune.Seal, entry uint64) uint64 {
+	return uint64(c.nextCandidate(EntryID(entry)))
+}
+
+func (c *TopKCollector) nextCandidate(entry EntryID) EntryID {
 	if c.k == 0 || (c.scores == nil && c.count >= c.k) {
 		return EndEntryID
 	}
@@ -155,7 +154,7 @@ func (c *TopKCollector) NextCandidate(entry EntryID) EntryID {
 		return entry
 	}
 	if c.bounds != nil {
-		return c.bounds.NextCompetitive(entry, threshold, c.missing)
+		return c.bounds.nextCompetitive(entry, threshold, c.missing)
 	}
 	id := entry.ConjID().DocID()
 	kGroup := entry.ConjID().IncludeCount()

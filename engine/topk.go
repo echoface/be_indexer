@@ -12,8 +12,16 @@ func (zeroScoreSource) Score(core.DocID) (float64, bool) { return 0, true }
 // SetScoreSource atomically publishes a complete immutable score sidecar.
 // It can run concurrently with retrieval; each query uses one snapshot. Periodic
 // fetching/building belongs to the caller, so failed refreshes retain old scores.
-func (e *BooleanEngine) SetScoreSource(scores core.ScoreSource)   { e.scores.Store(scores) }
-func (e *CompositeEngine) SetScoreSource(scores core.ScoreSource) { e.scores.Store(scores) }
+func (e *BooleanEngine) SetScoreSource(scores core.ScoreSource) {
+	if e != nil {
+		e.scores.Store(scores)
+	}
+}
+func (e *CompositeEngine) SetScoreSource(scores core.ScoreSource) {
+	if e != nil && e.scores != nil {
+		e.scores.Store(scores)
+	}
+}
 
 // RetrieveTopK returns the exact best k matching documents, sorted by descending
 // score then ascending signed DocID. An explicit source overrides the published
@@ -21,6 +29,9 @@ func (e *CompositeEngine) SetScoreSource(scores core.ScoreSource) { e.scores.Sto
 // k <= 0 returns no results. For reusable storage or MissingScoreSkip, supply a
 // TopKCollector to RetrieveWithCollector instead.
 func (e *BooleanEngine) RetrieveTopK(queries core.Assignments, k int, scores core.ScoreSource, opts ...core.QueryOption) ([]core.ScoredDoc, error) {
+	if e == nil || e.closed.Load() {
+		return nil, ErrEngineClosed
+	}
 	if k <= 0 {
 		return nil, nil
 	}
@@ -44,7 +55,7 @@ func (e *CompositeEngine) RetrieveTopK(queries core.Assignments, k int, scores c
 	if k <= 0 || e == nil || e.snapshot == nil {
 		return nil, nil
 	}
-	if scores == nil {
+	if scores == nil && e.scores != nil {
 		scores = e.scores.Snapshot()
 	}
 	if scores == nil {

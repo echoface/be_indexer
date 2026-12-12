@@ -5,8 +5,9 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"strings"
 
-	"github.com/echoface/be_indexer/util"
+	"github.com/echoface/be_indexer/internal/util"
 )
 
 type (
@@ -21,23 +22,46 @@ type (
 	}
 )
 
-// floatToExactInt64 converts a finite float64 with no fractional part into int64.
-// Non-integer floats (e.g. 18.9), NaN, Inf, and out-of-range values are rejected
-// instead of silently truncating. Exact integer floats (e.g. JSON-decoded 20.0)
-// are accepted.
-func floatToExactInt64(f float64) (int64, error) {
+const (
+	// maxSafeFloat64Int is the largest bound within which every integer is
+	// uniquely representable in IEEE-754 float64 (2^53 - 1). Note that 2^53 is
+	// representable, so values like 2^53+1 silently round onto 2^53; hence |f| >= 2^53
+	// must be rejected to prevent silent integer corruption.
+	maxSafeFloat64Int = float64((1 << 53) - 1)
+	// maxSafeFloat32Int is 2^24 - 1 (16777215).
+	maxSafeFloat32Int = float32((1 << 24) - 1)
+)
+
+// float64ToExactInt64 converts a finite, integer-valued float64 within exact
+// 53-bit integer precision into int64. Values exceeding +-maxSafeFloat64Int
+// are rejected so 64-bit IDs (e.g. Snowflake) can never silently round.
+func float64ToExactInt64(f float64) (int64, error) {
 	if math.IsNaN(f) || math.IsInf(f, 0) {
 		return 0, fmt.Errorf("non-finite float %v cannot be converted to int64", f)
+	}
+	if f < -maxSafeFloat64Int || f > maxSafeFloat64Int {
+		return 0, fmt.Errorf("float64 %v exceeds exact 53-bit integer precision; use int64, json.Number, or a decimal string", f)
 	}
 	if math.Trunc(f) != f {
 		return 0, fmt.Errorf("fractional float %v cannot be converted to int64 without precision loss", f)
 	}
-	// int64 range is [-2^63, 2^63 - 1]. float64 represents -2^63 exactly,
-	// while +2^63 (9223372036854775808.0) overflows int64.
-	if f < -9223372036854775808.0 || f >= 9223372036854775808.0 {
-		return 0, fmt.Errorf("float %v overflows int64", f)
-	}
 	return int64(f), nil
+}
+
+// float32ToExactInt64 converts a finite, integer-valued float32 within exact
+// 24-bit integer precision into int64.
+func float32ToExactInt64(f float32) (int64, error) {
+	f64 := float64(f)
+	if math.IsNaN(f64) || math.IsInf(f64, 0) {
+		return 0, fmt.Errorf("non-finite float %v cannot be converted to int64", f)
+	}
+	if f < -maxSafeFloat32Int || f > maxSafeFloat32Int {
+		return 0, fmt.Errorf("float32 %v exceeds exact 24-bit integer precision; use int64, json.Number, or a decimal string", f)
+	}
+	if math.Trunc(f64) != f64 {
+		return 0, fmt.Errorf("fractional float %v cannot be converted to int64 without precision loss", f)
+	}
+	return int64(f64), nil
 }
 
 // ParseIntegerNumber converts a single numeric value (or decimal string) to int64.
@@ -75,12 +99,12 @@ func ParseIntegerNumber(v interface{}, exactFloat bool) (int64, error) {
 		if !exactFloat {
 			return 0, fmt.Errorf("float not supported: %v", v)
 		}
-		return floatToExactInt64(float64(n))
+		return float32ToExactInt64(n)
 	case float64:
 		if !exactFloat {
 			return 0, fmt.Errorf("float not supported: %v", v)
 		}
-		return floatToExactInt64(n)
+		return float64ToExactInt64(n)
 	case json.Number:
 		return parseStringInt64(string(n), exactFloat)
 	case string:
@@ -91,13 +115,27 @@ func ParseIntegerNumber(v interface{}, exactFloat bool) (int64, error) {
 }
 
 func parseStringInt64(s string, exactFloat bool) (int64, error) {
-	if num, err := strconv.ParseInt(s, 10, 64); err == nil {
-		return num, nil
-	}
-	if exactFloat {
-		if fv, err := strconv.ParseFloat(s, 64); err == nil {
-			return floatToExactInt64(fv)
+	dot := strings.IndexByte(s, '.')
+	if dot < 0 {
+		if num, err := strconv.ParseInt(s, 10, 64); err == nil {
+			return num, nil
 		}
+		return 0, fmt.Errorf("invalid integer number: %q", s)
+	}
+	if !exactFloat {
+		return 0, fmt.Errorf("invalid integer number: %q", s)
+	}
+	intPart, fracPart := s[:dot], s[dot+1:]
+	if len(intPart) == 0 || len(fracPart) == 0 {
+		return 0, fmt.Errorf("invalid integer number: %q", s)
+	}
+	for i := 0; i < len(fracPart); i++ {
+		if fracPart[i] != '0' {
+			return 0, fmt.Errorf("invalid integer number: %q", s)
+		}
+	}
+	if num, err := strconv.ParseInt(intPart, 10, 64); err == nil {
+		return num, nil
 	}
 	return 0, fmt.Errorf("invalid integer number: %q", s)
 }

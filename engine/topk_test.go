@@ -11,7 +11,7 @@ import (
 
 	"github.com/echoface/be_indexer/core"
 	"github.com/echoface/be_indexer/engine"
-	"github.com/echoface/be_indexer/oracle"
+	"github.com/echoface/be_indexer/internal/oracletest"
 	. "github.com/smartystreets/goconvey/convey"
 )
 
@@ -20,7 +20,7 @@ type scoreOnly struct{ core.ScoreSource }
 
 func rankedOracle(t *testing.T, docs []*core.Document, q core.Assignments, k int, src core.ScoreSource, mode core.MissingScoreMode) []core.ScoredDoc {
 	t.Helper()
-	ids, err := oracle.MatchDocuments(docs, q)
+	ids, err := oracletest.MatchDocuments(docs, q)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +90,7 @@ func TestTopKShadowAgainstDocuments(t *testing.T) {
 		}
 		scores[0] = math.Inf(1)
 		scores[1] = math.Inf(-1)
-		table, err := core.NewBlockMaxScoreTable(ids, scores)
+		table, err := core.NewScoreTable(ids, scores)
 		So(err, ShouldBeNil)
 		eng := buildMultiEngine(t, schema, docs, 73)
 		defer eng.Close()
@@ -109,7 +109,7 @@ func TestTopKShadowAgainstDocuments(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			raw, err := oracle.MatchDocuments(docs, q)
+			raw, err := oracletest.MatchDocuments(docs, q)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -147,7 +147,7 @@ func TestTopKGlobalOrderingAndVisibility(t *testing.T) {
 		}
 		eng := buildSingleEngine(t, simpleFields(), docs)
 		defer eng.Close()
-		table, err := core.NewBlockMaxScoreTable([]core.DocID{-core.MaxDocID, -1, 1, 100, core.MaxDocID}, []float64{10, 20, 1, 1, 10})
+		table, err := core.NewScoreTable([]core.DocID{-core.MaxDocID, -1, 1, 100, core.MaxDocID}, []float64{10, 20, 1, 1, 10})
 		So(err, ShouldBeNil)
 		q := core.Assignments{"a": 1, "b": 1}
 		for _, k := range []int{-1, 0, 1, 2, 20} {
@@ -178,7 +178,7 @@ func TestTopKGlobalOrderingAndVisibility(t *testing.T) {
 		duplicate := buildSingleEngine(t, simpleFields(), []*core.Document{core.NewDocument(5).AddConjunction(core.NewConjunction().Include("a", 1))})
 		ce := engine.NewCompositeEngine(&engine.IndexSnapshot{FullEngine: full, DeltaEngines: []*engine.BooleanEngine{oldDelta, delta, duplicate}, ChangedDocs: core.NewBitmapDocSet(2), DeletedDocs: core.NewBitmapDocSet(4)})
 		defer ce.Close()
-		source, err := core.NewBlockMaxScoreTable([]core.DocID{1, 2, 3, 4, 5, 6}, []float64{1, 10000, 2, 20000, 10, 9})
+		source, err := core.NewScoreTable([]core.DocID{1, 2, 3, 4, 5, 6}, []float64{1, 10000, 2, 20000, 10, 9})
 		So(err, ShouldBeNil)
 		want := []core.ScoredDoc{{DocID: 5, Score: 10}, {DocID: 6, Score: 9}, {DocID: 3, Score: 2}}
 		got, err := ce.RetrieveTopK(q, 3, source)
@@ -211,8 +211,8 @@ func TestTopKSnapshotPublication(t *testing.T) {
 		delta := buildSingleEngine(t, simpleFields(), []*core.Document{core.NewDocument(2).AddConjunction(core.NewConjunction().Include("a", 1))})
 		ce := engine.NewCompositeEngine(&engine.IndexSnapshot{FullEngine: full, DeltaEngines: []*engine.BooleanEngine{delta}})
 		defer ce.Close()
-		old, _ := core.NewBlockMaxScoreTable([]core.DocID{1, 2}, []float64{100, 1})
-		next, _ := core.NewBlockMaxScoreTable([]core.DocID{1, 2}, []float64{1, 200})
+		old, _ := core.NewScoreTable([]core.DocID{1, 2}, []float64{100, 1})
+		next, _ := core.NewScoreTable([]core.DocID{1, 2}, []float64{1, 200})
 		ce.SetScoreSource(old)
 		obs := &topKObserver{start: func() { ce.SetScoreSource(next) }}
 		q := core.Assignments{"a": 1}
@@ -253,7 +253,7 @@ func TestTopKPrunesBooleanEvaluation(t *testing.T) {
 		}
 		eng := buildSingleEngine(t, simpleFields(), docs)
 		defer eng.Close()
-		table, err := core.NewBlockMaxScoreTable(ids, scores)
+		table, err := core.NewScoreTable(ids, scores)
 		So(err, ShouldBeNil)
 		obs := &topKObserver{}
 		got, err := eng.RetrieveTopK(core.Assignments{"a": 1, "b": 1}, 10, table, func(ctx *core.RetrieveContext) { ctx.Observer = obs })

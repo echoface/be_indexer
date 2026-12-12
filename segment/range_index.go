@@ -454,11 +454,32 @@ func (ri *RangeIndex) MatchQuery(ctx *BlockContext, _ core.FieldName, query core
 	return ri.StabInto(ctx.Sink, query.Int)
 }
 
+func rangeRecordMatcher(record any, query core.QueryKey) (bool, string, error) {
+	if query.Kind != core.QueryKeyInt64 {
+		return false, "", fmt.Errorf("range container expects int64 query, got %T", query.Value())
+	}
+	rr, ok := record.(core.RangeRecord)
+	if !ok {
+		return false, "", fmt.Errorf("range container expects core.RangeRecord, got %T", record)
+	}
+	if rr.Lo > rr.Hi {
+		return false, "", fmt.Errorf("ext_range: invalid interval [%d,%d]", rr.Lo, rr.Hi)
+	}
+	if rr.Lo <= query.Int && query.Int <= rr.Hi {
+		if rr.Lo == rr.Hi {
+			return true, fmt.Sprintf("point %d == %d", query.Int, rr.Lo), nil
+		}
+		return true, fmt.Sprintf("point %d in [%d,%d]", query.Int, rr.Lo, rr.Hi), nil
+	}
+	return false, "", nil
+}
+
 func init() {
 	RegisterIndex(core.IndexNameExtendRange, IndexDef{
 		Reader: func(b []byte) (IndexReader, error) {
 			return NewRangeReader(b)
 		},
 		Builder: func(env BuilderEnv) IndexBuilder { return NewRangeBuilder(env) },
+		Match:   rangeRecordMatcher,
 	})
 }

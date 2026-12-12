@@ -93,7 +93,7 @@ func TestWritePostings_StreamVsBufferedByteEquivalence(t *testing.T) {
 	}
 
 	// Sanity: exactly one postings block was registered and it is non-empty.
-	def, ok := streamIdx["f_"+BlockKindPostings]
+	def, ok := streamIdx[plBlockName("f")]
 	if !ok {
 		t.Fatalf("no postings block registered: %v", streamIdx)
 	}
@@ -106,7 +106,7 @@ func TestWritePostings_StreamVsBufferedByteEquivalence(t *testing.T) {
 // correctly ordered posting list inside the produced block.
 func TestWritePostings_RefsResolve(t *testing.T) {
 	streamBytes, idx, _, refs := runWritePostings(t, nil, nil)
-	def := idx["f_"+BlockKindPostings]
+	def := idx[plBlockName("f")]
 	block := streamBytes[def.Offset : def.Offset+def.Size]
 
 	if len(refs) != 3 { // aa, bb, cc

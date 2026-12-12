@@ -8,13 +8,11 @@ import (
 	be "github.com/echoface/be_indexer"
 )
 
-func ExampleNewConstraint() {
-	constraint := be.NewConstraint(be.ValueOpGT, int64(18), true)
-	predicate := be.NewPredicateWithConstraint("age", constraint)
+func ExampleNewConjunction() {
 	conjunction := be.NewConjunction().
 		Include("city", []string{"bj", "sh"}).
 		Exclude("city", "gz").
-		AddPredicates(predicate).
+		GreaterThan("age", 18).
 		Exclude("device", "bot")
 	fmt.Println(conjunction.FieldCount(), conjunction.IncludeCount())
 	// Output: 3 2
@@ -48,7 +46,7 @@ func ExampleBuildSegment() {
 	query := be.Assignments{"age": 20, "city": "beijing"}
 	collector := be.NewDocIDCollector() // This worker owns and reuses it.
 	collector.Reset()
-	if err := eng.RetrieveWithCollector(query, collector, be.WithStrictQuery()); err != nil {
+	if err := eng.RetrieveWithCollector(query, collector); err != nil {
 		panic(err)
 	}
 	owned := collector.Bitmap().Clone()
@@ -106,14 +104,10 @@ func ExampleNewIndexHolder() {
 	if err != nil {
 		panic(err)
 	}
-	m, err := be.NewSnapshotManifest(be.SnapshotManifestRequest{
+	if _, err := be.Publish(root, be.PublishRequest{
 		IndexName: "example", Generation: 2, Fields: fields,
 		Full: fullDesc, Deltas: []be.DeltaIndexDescriptor{deltaDesc},
-	})
-	if err != nil {
-		panic(err)
-	}
-	if err := be.PublishManifest(root, "manifest-2.json", m); err != nil {
+	}); err != nil {
 		panic(err)
 	}
 	holder, err := be.NewIndexHolder(root, fields, be.LoaderOptions{SegmentLoad: be.SegmentLoadMmapVerify})

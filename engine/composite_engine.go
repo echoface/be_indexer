@@ -2,6 +2,7 @@ package engine
 
 import (
 	"github.com/echoface/be_indexer/core"
+	"github.com/echoface/be_indexer/internal/scoreprune"
 )
 
 // IndexSnapshot is an immutable serving view composed from a long-window full
@@ -25,12 +26,22 @@ type IndexSnapshot struct {
 // CompositeEngine executes queries against an immutable full+delta snapshot.
 type CompositeEngine struct {
 	snapshot *IndexSnapshot
-	scores   core.AtomicScoreSource
+	scores   *core.AtomicScoreSource
 }
 
 // NewCompositeEngine creates a full+delta query engine from snapshot.
 func NewCompositeEngine(snapshot *IndexSnapshot) *CompositeEngine {
-	return &CompositeEngine{snapshot: snapshot}
+	return &CompositeEngine{snapshot: snapshot, scores: &core.AtomicScoreSource{}}
+}
+
+// NewCompositeEngineWithScoreSource creates a full+delta query engine sharing a
+// caller-owned AtomicScoreSource (used by loader.Holder so score refreshes are
+// visible both through Holder and UnsafeCurrent).
+func NewCompositeEngineWithScoreSource(snapshot *IndexSnapshot, scores *core.AtomicScoreSource) *CompositeEngine {
+	if scores == nil {
+		scores = &core.AtomicScoreSource{}
+	}
+	return &CompositeEngine{snapshot: snapshot, scores: scores}
 }
 
 // Snapshot returns the immutable snapshot used by this engine.
@@ -140,7 +151,7 @@ func (e *CompositeEngine) Retrieve(queries core.Assignments, opts ...core.QueryO
 // RetrieveWithCollector streams visible full+delta matches through one shared
 // collector, encoding Assignments once across all layers.
 //
-// When collector implements CompetitiveCollector (e.g. scored TopKCollector),
+// When collector implements scoreprune.Competitive (e.g. scored TopKCollector),
 // Delta layers run BEFORE Full: because (Full \ ChangedDocs) and
 // (Delta \ DeletedDocs) are strictly disjoint, running the small, fresh Delta
 // layer first populates the Top-K heap cheaply and raises the pruning threshold
@@ -173,7 +184,7 @@ func (e *CompositeEngine) RetrieveWithCollector(
 	filtered := &filteredCollector{next: prepareCollector(collector)}
 	var sink core.ResultCollector = filtered
 	isCompetitive := false
-	if next, ok := filtered.next.(core.CompetitiveCollector); ok {
+	if next, ok := filtered.next.(scoreprune.Competitive); ok {
 		sink = &competitiveFilteredCollector{filteredCollector: filtered, competitive: next}
 		isCompetitive = true
 	}
@@ -247,11 +258,11 @@ func (c *filteredCollector) Add(id core.DocID) core.CollectResult {
 
 type competitiveFilteredCollector struct {
 	*filteredCollector
-	competitive core.CompetitiveCollector
+	competitive scoreprune.Competitive
 }
 
-func (c *competitiveFilteredCollector) NextCandidate(entry core.EntryID) core.EntryID {
-	return c.competitive.NextCandidate(entry)
+func (c *competitiveFilteredCollector) NextCompetitiveCandidate(s scoreprune.Seal, entry uint64) uint64 {
+	return c.competitive.NextCompetitiveCandidate(s, entry)
 }
 
 func (s *IndexSnapshot) Close() error {

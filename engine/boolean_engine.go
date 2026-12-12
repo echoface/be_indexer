@@ -1,22 +1,32 @@
 package engine
 
 import (
+	"errors"
 	"fmt"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/echoface/be_indexer/core"
+	"github.com/echoface/be_indexer/internal/scoreprune"
 	"github.com/echoface/be_indexer/parser"
 	"github.com/echoface/be_indexer/segment"
 )
 
+// ErrEngineClosed is returned when querying a BooleanEngine after Close() (or on a nil receiver).
+var ErrEngineClosed = errors.New("boolean engine is closed")
+
 // BooleanEngine is a read-only index engine backed by mmap'd Segment v6 readers.
 // It is safe for concurrent use across goroutines.
 type BooleanEngine struct {
-	codec    *parser.SchemaCodec
-	fields   map[core.FieldName]*runtimeField
-	segments []*segment.SegmentReader
-	liveDocs *core.DocVisibilityMask
-	scores   core.AtomicScoreSource
+	codec     *parser.SchemaCodec
+	fields    map[core.FieldName]*runtimeField
+	segments  []*segment.SegmentReader
+	liveDocs  *core.DocVisibilityMask
+	scores    core.AtomicScoreSource
+	closed    atomic.Bool
+	closeOnce sync.Once
+	closeErr  error
 }
 
 // runtimeField binds a compiled predicate encoder to the immutable field view
@@ -85,13 +95,17 @@ func (e *BooleanEngine) Close() error {
 	if e == nil {
 		return nil
 	}
-	var firstErr error
-	for _, seg := range e.segments {
-		if err := seg.Close(); err != nil && firstErr == nil {
-			firstErr = err
+	e.closeOnce.Do(func() {
+		e.closed.Store(true)
+		var firstErr error
+		for _, seg := range e.segments {
+			if err := seg.Close(); err != nil && firstErr == nil {
+				firstErr = err
+			}
 		}
-	}
-	return firstErr
+		e.closeErr = firstErr
+	})
+	return e.closeErr
 }
 
 // Retrieve returns matched DocIDs as a BitmapDocSet for the given assignments.
@@ -113,6 +127,9 @@ func (e *BooleanEngine) RetrieveWithCollector(
 ) error {
 	if collector == nil {
 		return core.ErrNilResultCollector
+	}
+	if e == nil || e.closed.Load() {
+		return ErrEngineClosed
 	}
 	ctx := core.NewRetrieveCtx(queries, opts...)
 	if ctx.Collector != nil {
@@ -188,7 +205,7 @@ func encodeAssignmentsWithFields(
 		}
 		if err != nil {
 			scratch.queries = scratch.queries[:start]
-			if ctx.StrictQuery {
+			if !ctx.SkipInvalidFields {
 				return nil, fmt.Errorf("field %s query encode: %w", field, err)
 			}
 			reportFieldError(ctx.Observer, field, err)
@@ -228,7 +245,7 @@ func (e *BooleanEngine) matchConjunctions(ctx *core.RetrieveContext, fieldCursor
 	obs := ctx.Observer
 	goCtx := ctx.Ctx
 	maxSteps := ctx.MaxSteps
-	competitive, _ := ctx.Collector.(core.CompetitiveCollector)
+	competitive, _ := ctx.Collector.(scoreprune.Competitive)
 	if ctx.DisableScorePruning {
 		competitive = nil
 	}
@@ -262,7 +279,12 @@ func (e *BooleanEngine) matchConjunctions(ctx *core.RetrieveContext, fieldCursor
 		nextID := core.NewEntryID(endConjID, false)
 
 		if competitive != nil {
-			target := competitive.NextCandidate(nextID)
+			target := core.EntryID(competitive.NextCompetitiveCandidate(scoreprune.Seal{}, uint64(nextID)))
+			if !target.IsEnd() {
+				// Defensive normalization: a skip target must land on the Exclude slot
+				// of a conjunction so Exclude entries are never skipped into Include.
+				target = core.NewEntryID(target.ConjID(), false)
+			}
 			if target > nextID {
 				fieldCursors.AdvanceAllBelow(target)
 				fieldCursors.RemoveExhausted()
@@ -351,11 +373,7 @@ func (e *BooleanEngine) initCursors(
 		for _, index := range runtime.indexes {
 			for _, q := range ef.queries {
 				if err := index.MatchQueryInto(&scratch.blockCtx, containerName, q); err != nil {
-					if ctx.StrictQuery {
-						return nil, fmt.Errorf("field %s index query: %w", ef.field, err)
-					}
-					reportFieldError(obs, ef.field, err)
-					continue
+					return nil, fmt.Errorf("field %s index query: %w", ef.field, err)
 				}
 			}
 		}

@@ -1,6 +1,9 @@
 package engine
 
-import "github.com/echoface/be_indexer/core"
+import (
+	"github.com/echoface/be_indexer/core"
+	"github.com/echoface/be_indexer/internal/scoreprune"
+)
 
 // prepareCollector gives ordinary collectors one callback per DocID. Built-in
 // bitmap/TopK collectors own their deduplication, so they avoid an extra set.
@@ -9,7 +12,7 @@ func prepareCollector(collector core.ResultCollector) core.ResultCollector {
 		return collector
 	}
 	u := &uniqueCollector{next: collector, seen: core.NewBitmapDocSet()}
-	if c, ok := collector.(core.CompetitiveCollector); ok {
+	if c, ok := collector.(scoreprune.Competitive); ok {
 		return &competitiveUniqueCollector{uniqueCollector: u, competitive: c}
 	}
 	return u
@@ -31,9 +34,9 @@ func (c *uniqueCollector) Add(id core.DocID) core.CollectResult {
 
 type competitiveUniqueCollector struct {
 	*uniqueCollector
-	competitive core.CompetitiveCollector
+	competitive scoreprune.Competitive
 }
 
-func (c *competitiveUniqueCollector) NextCandidate(entry core.EntryID) core.EntryID {
-	return c.competitive.NextCandidate(entry)
+func (c *competitiveUniqueCollector) NextCompetitiveCandidate(s scoreprune.Seal, entry uint64) uint64 {
+	return c.competitive.NextCompetitiveCandidate(s, entry)
 }

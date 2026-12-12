@@ -264,6 +264,7 @@ func encodeDocument(codec *parser.SchemaCodec, doc *core.Document, normOpt Norma
 		// Iterate over predicates. PredicateEncoder is the only layer that knows
 		// how a field's logical Constraint maps to physical segment keys; the
 		// exporter only assigns EntryIDs and buffers those encoded keys.
+		encodedIncFields := 0
 		for field, exprs := range conj.Constraints {
 			fieldCodec, ok := codec.Field(field)
 			if !ok {
@@ -271,16 +272,29 @@ func encodeDocument(codec *parser.SchemaCodec, doc *core.Document, normOpt Norma
 				// already dropped from a normalized copy, so this is defensive.
 				continue
 			}
+			fieldHadInclude := false
 			for _, expr := range exprs {
 				eid := core.NewEntryID(conjID, expr.Incl)
 				postings, err := fieldCodec.Encoder.EncodeConstraint(expr)
 				if err != nil {
 					return encodedDoc{}, fmt.Errorf("field %s encode predicate: %w", field, err)
 				}
+				if len(postings) == 0 {
+					return encodedDoc{}, fmt.Errorf("doc %d conjunction %d field %q: %w", norm.ID, conjIdx, field, core.ErrEmptyConstraint)
+				}
+				if expr.Incl {
+					fieldHadInclude = true
+				}
 				for _, posting := range postings {
 					out.records = append(out.records, encodedRecord{field: string(field), record: posting.Record, eid: eid})
 				}
 			}
+			if fieldHadInclude {
+				encodedIncFields++
+			}
+		}
+		if encodedIncFields != incSize {
+			return encodedDoc{}, fmt.Errorf("doc %d conjunction %d include field count mismatch: encoded=%d K=%d", norm.ID, conjIdx, encodedIncFields, incSize)
 		}
 	}
 	return out, nil

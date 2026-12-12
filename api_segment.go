@@ -18,6 +18,8 @@ const (
 	PostingEncodingBlock128 = segment.PostingEncodingBlock128
 )
 
+var ErrReaderClosed = segment.ErrReaderClosed
+
 // NewSegmentReader validates immutable caller-owned bytes and borrows their storage.
 func NewSegmentReader(data []byte) (*SegmentReader, error) { return segment.NewSegmentReader(data) }
 

@@ -13,6 +13,7 @@ import (
 	"sort"
 
 	"github.com/echoface/be_indexer/core"
+	"github.com/echoface/be_indexer/manifest"
 )
 
 const (
@@ -104,6 +105,7 @@ func (a *entryRunAccumulator) WriteSidecar(dir, name string) (string, string, er
 	if err := os.Rename(tmpName, filepath.Join(dir, name)); err != nil {
 		return "", "", err
 	}
+	_ = manifest.SyncDirBestEffort(dir)
 	committed = true
 	return name, "sha256:" + hex.EncodeToString(h.Sum(nil)), nil
 }

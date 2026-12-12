@@ -73,3 +73,44 @@ func TestBuildDeltaPlanRejectsInvalidUpsert(t *testing.T) {
 		t.Fatal("expected doc id mismatch error")
 	}
 }
+
+func TestBuildDeltaPlanEqualAndStaleVersionsAndImmutability(t *testing.T) {
+	// Equal Version=0 mutations follow arrival order (last-write-wins),
+	// stale older versions do not overwrite newer versions, and caller Docs are untouched.
+	d1 := core.NewDocument(1).AddConjunction(core.NewConjunction().In("a", 1))
+	d2 := core.NewDocument(1).AddConjunction(core.NewConjunction().In("a", 2))
+	d3 := core.NewDocument(2).AddConjunction(core.NewConjunction().In("a", 10))
+	d4 := core.NewDocument(3).AddConjunction(core.NewConjunction().In("a", 20))
+	d4Stale := core.NewDocument(3).AddConjunction(core.NewConjunction().In("a", 99))
+
+	plan, err := builder.BuildDeltaPlan([]builder.Mutation{
+		{DocID: 1, Version: 0, Op: builder.MutationUpsert, Document: d1},
+		{DocID: 1, Version: 0, Op: builder.MutationUpsert, Document: d2},
+		{DocID: 2, Version: 0, Op: builder.MutationDelete},
+		{DocID: 2, Version: 0, Op: builder.MutationUpsert, Document: d3},
+		{DocID: 3, Version: 5, Op: builder.MutationUpsert, Document: d4},
+		{DocID: 3, Version: 3, Op: builder.MutationUpsert, Document: d4Stale},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.DeletedDocs) != 0 {
+		t.Fatalf("delete-then-upsert at Version=0 should keep upsert, got deletes=%v", plan.DeletedDocs)
+	}
+	if len(plan.Documents) != 3 {
+		t.Fatalf("expected 3 docs, got %d", len(plan.Documents))
+	}
+	byID := map[core.DocID]*core.Document{}
+	for _, doc := range plan.Documents {
+		byID[doc.ID] = doc
+	}
+	if got := byID[1].Cons[0].Constraints["a"][0].Value; got != 2 {
+		t.Fatalf("doc 1 expected latest Version=0 value 2, got %v", got)
+	}
+	if byID[3].Version != 5 || byID[3].Cons[0].Constraints["a"][0].Value != 20 {
+		t.Fatalf("doc 3 expected version 5 value 20, got v=%d val=%v", byID[3].Version, byID[3].Cons[0].Constraints["a"][0].Value)
+	}
+	if d4.Version != 0 {
+		t.Fatalf("caller-owned Document.Version was mutated: got %d, want 0", d4.Version)
+	}
+}

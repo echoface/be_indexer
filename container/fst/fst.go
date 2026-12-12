@@ -40,5 +40,6 @@ func init() {
 	segment.RegisterIndex(IndexName, segment.IndexDef{
 		Reader:  newReaderFactory,
 		Builder: newBuilderFactory,
+		Match:   segment.ExactTermMatcher,
 	})
 }

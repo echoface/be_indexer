@@ -20,7 +20,7 @@ func TestHolderTopKScoreRefreshAndReload(t *testing.T) {
 		holder, err := loader.NewHolder(root, loaderFields(), loader.Options{})
 		So(err, ShouldBeNil)
 		defer holder.Close()
-		source, err := core.NewBlockMaxScoreTable([]core.DocID{1}, []float64{99})
+		source, err := core.NewScoreTable([]core.DocID{1}, []float64{99})
 		So(err, ShouldBeNil)
 		holder.SetScoreSource(source)
 		result, err := holder.RetrieveTopK(core.Assignments{"a": 1}, 1, nil)
@@ -39,5 +39,9 @@ func TestHolderTopKScoreRefreshAndReload(t *testing.T) {
 		result, err = holder.RetrieveTopK(core.Assignments{"a": 2}, 1, nil)
 		So(err, ShouldBeNil)
 		So(result, ShouldResemble, []core.ScoredDoc{{DocID: 1, Score: -2}})
+		// UnsafeCurrent shares the Holder's AtomicScoreSource directly.
+		unsafeRes, err := holder.UnsafeCurrent().RetrieveTopK(core.Assignments{"a": 2}, 1, nil)
+		So(err, ShouldBeNil)
+		So(unsafeRes, ShouldResemble, []core.ScoredDoc{{DocID: 1, Score: -2}})
 	})
 }

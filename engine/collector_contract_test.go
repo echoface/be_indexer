@@ -5,6 +5,7 @@ import (
 
 	"github.com/echoface/be_indexer/core"
 	"github.com/echoface/be_indexer/engine"
+	"github.com/echoface/be_indexer/internal/scoreprune"
 	. "github.com/smartystreets/goconvey/convey"
 )
 
@@ -28,7 +29,7 @@ type customCompetitiveCollector struct {
 	skips int
 }
 
-func (c *customCompetitiveCollector) NextCandidate(entry core.EntryID) core.EntryID {
+func (c *customCompetitiveCollector) NextCompetitiveCandidate(_ scoreprune.Seal, entry uint64) uint64 {
 	c.skips++
 	return entry
 }

@@ -4,7 +4,7 @@ import (
 	"reflect"
 )
 
-// NilInterface reports whether v is nil or a typed nil (ptr/map/chan/slice/func).
+// NilInterface reports whether v is nil or a typed nil (ptr/map/chan/slice/func/unsafe.Pointer).
 // Fast-paths avoid reflection for common scalar and slice assignment types.
 func NilInterface(v interface{}) bool {
 	if v == nil {
@@ -30,7 +30,7 @@ func NilInterface(v interface{}) bool {
 	}
 	rv := reflect.ValueOf(v)
 	switch rv.Kind() {
-	case reflect.Ptr, reflect.Map, reflect.Chan, reflect.Slice, reflect.Func, reflect.Interface:
+	case reflect.Ptr, reflect.Map, reflect.Chan, reflect.Slice, reflect.Func, reflect.Interface, reflect.UnsafePointer:
 		return rv.IsNil()
 	}
 	return false

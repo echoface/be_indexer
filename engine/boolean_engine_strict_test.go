@@ -56,64 +56,139 @@ func badNumberQuery() core.Assignments {
 	return core.Assignments{"age": true} // bool is unsupported by ValuesToStrings
 }
 
-// Local QueryOption helpers mirroring the root package's WithStrictQuery/
+// Local QueryOption helpers mirroring the root package's WithSkipInvalidFields/
 // WithObserver, defined here to keep this test at the engine layer without a
 // dependency on the root package.
-func withStrictQuery() core.QueryOption {
-	return func(ctx *core.RetrieveContext) { ctx.StrictQuery = true }
+func withSkipInvalidFields() core.QueryOption {
+	return func(ctx *core.RetrieveContext) { ctx.SkipInvalidFields = true }
 }
 
 func withObserver(obs core.RetrieveObserver) core.QueryOption {
 	return func(ctx *core.RetrieveContext) { ctx.Observer = obs }
 }
 
-func TestRetrieve_LenientSkipsQueryError(t *testing.T) {
+func TestRetrieve_DefaultFailsOnQueryEncodeError(t *testing.T) {
 	eng := buildStrictEngine(t)
-	// Default (lenient): the errored field is skipped, retrieval returns no error.
-	res, err := eng.Retrieve(badNumberQuery())
-	if err != nil {
-		t.Fatalf("lenient retrieve must not error, got: %v", err)
-	}
-	if res.Cardinality() != 0 {
-		t.Fatalf("expected empty result, got cardinality %d", res.Cardinality())
+	if _, err := eng.Retrieve(badNumberQuery()); err == nil {
+		t.Fatal("default retrieve must return the assignment encoding error")
 	}
 }
 
-func TestRetrieve_StrictReturnsQueryError(t *testing.T) {
-	eng := buildStrictEngine(t)
-	_, err := eng.Retrieve(badNumberQuery(), withStrictQuery())
-	if err == nil {
-		t.Fatal("strict retrieve must return the query error")
-	}
-}
-
-func TestRetrieve_LenientSurfacesErrorViaObserver(t *testing.T) {
+func TestRetrieve_SkipInvalidFieldsSkipsEncodeError(t *testing.T) {
 	eng := buildStrictEngine(t)
 	obs := newFieldErrObserver()
 	collector := core.NewDocIDCollector()
-	err := eng.RetrieveWithCollector(badNumberQuery(), collector, withObserver(obs))
+	err := eng.RetrieveWithCollector(badNumberQuery(), collector, withSkipInvalidFields(), withObserver(obs))
 	if err != nil {
-		t.Fatalf("lenient retrieve must not error, got: %v", err)
+		t.Fatalf("RetrieveWithCollector with SkipInvalidFields must not error, got: %v", err)
+	}
+	if collector.DocCount() != 0 {
+		t.Fatalf("expected empty result, got count %d", collector.DocCount())
 	}
 	if _, ok := obs.errs["age"]; !ok {
 		t.Fatal("expected OnFieldError to report the skipped field error")
 	}
 }
 
-// A valid query must be unaffected by either mode.
-func TestRetrieve_ValidQueryUnaffectedByStrict(t *testing.T) {
+// A valid query must be unaffected by SkipInvalidFields.
+func TestRetrieve_ValidQueryUnaffectedBySkipInvalidFields(t *testing.T) {
 	eng := buildStrictEngine(t)
-	for _, strict := range []bool{false, true} {
-		opts := []core.QueryOption{}
-		if strict {
-			opts = append(opts, withStrictQuery())
+	for _, skip := range []bool{false, true} {
+		var opts []core.QueryOption
+		if skip {
+			opts = append(opts, withSkipInvalidFields())
 		}
 		res, err := eng.Retrieve(core.Assignments{"age": 18}, opts...)
 		if err != nil {
-			t.Fatalf("valid query (strict=%v) errored: %v", strict, err)
+			t.Fatalf("valid query (skip=%v) errored: %v", skip, err)
 		}
 		if res.Cardinality() != 1 {
-			t.Fatalf("valid query (strict=%v) want 1 match, got %d", strict, res.Cardinality())
+			t.Fatalf("valid query (skip=%v) want 1 match, got %d", skip, res.Cardinality())
+		}
+	}
+}
+
+type failingMatchBuilder struct {
+	kind  string
+	inner segment.IndexBuilder
+}
+
+func (b *failingMatchBuilder) AddRecord(record any, entries []core.EntryID) error {
+	return b.inner.AddRecord(record, entries)
+}
+
+func (b *failingMatchBuilder) Build(bw segment.BlockWriter) error {
+	return b.inner.Build(failingMatchBW{kind: b.kind, bw: bw})
+}
+
+type failingMatchBW struct {
+	kind string
+	bw   segment.BlockWriter
+}
+
+func (w failingMatchBW) WriteBlock(k string, data []byte) error {
+	if k == segment.BlockKindDict {
+		k = w.kind
+	}
+	return w.bw.WriteBlock(k, data)
+}
+
+type failingMatchReader struct {
+	dict *segment.FlatDict
+}
+
+func (r *failingMatchReader) MatchQuery(ctx *segment.BlockContext, field core.FieldName, query core.QueryKey) error {
+	if query.Kind == core.QueryKeyString && query.Str == "__bad_key__" {
+		return core.ErrUnsupportedPredicate
+	}
+	return segment.NewDictReader(r.dict).MatchQuery(ctx, field, query)
+}
+
+func TestRetrieve_ContainerMatchErrorAlwaysFails(t *testing.T) {
+	const kind = "test_engine_match_err_container"
+	if !segment.HasIndex(kind) {
+		segment.RegisterIndex(kind, segment.IndexDef{
+			Builder: func(env segment.BuilderEnv) segment.IndexBuilder {
+				return &failingMatchBuilder{kind: kind, inner: segment.NewDictBuilder(env)}
+			},
+			Reader: func(b []byte) (segment.IndexReader, error) {
+				d, err := segment.NewFlatDict(b)
+				if err != nil {
+					return nil, err
+				}
+				return &failingMatchReader{dict: d}, nil
+			},
+			Match: segment.ExactTermMatcher,
+		})
+	}
+	fields := core.Schema{"tag": {IndexType: kind, Encoder: "default"}}
+	docs := []*core.Document{
+		core.NewDocument(1).AddConjunction(core.NewConjunction().In("tag", "ok")),
+	}
+	var buf bytes.Buffer
+	if err := builder.BuildSegmentFromDocs(&buf, fields, docs, builder.BuildSegmentFromDocsOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	sr, err := segment.NewSegmentReader(buf.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng, err := engine.NewBooleanEngine(fields, []*segment.SegmentReader{sr})
+	if err != nil {
+		_ = sr.Close()
+		t.Fatal(err)
+	}
+	defer eng.Close()
+
+	for _, q := range []core.Assignments{
+		{"tag": "__bad_key__"},
+		{"tag": []string{"__bad_key__", "ok"}},
+	} {
+		if _, err := eng.Retrieve(q); err == nil {
+			t.Fatalf("default retrieve(%v) expected container MatchQuery error, got nil", q)
+		}
+		if _, err := eng.Retrieve(q, withSkipInvalidFields()); err == nil {
+			t.Fatalf("retrieve(%v) with SkipInvalidFields must STILL return container MatchQuery error", q)
 		}
 	}
 }

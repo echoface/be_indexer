@@ -256,7 +256,9 @@ func TestExtensionEndToEnd(t *testing.T) {
 		})
 
 		convey.Convey("container block exists and answers directly", func() {
-			iters, err := reader.IndexQuery("city", mph.IndexName, core.StringQueryKey("bj"))
+			resolved, ok := reader.ResolveField("city")
+			convey.So(ok, convey.ShouldBeTrue)
+			iters, err := resolved.MatchQuery(mph.IndexName, core.StringQueryKey("bj"))
 			convey.So(err, convey.ShouldBeNil)
 			convey.So(len(iters), convey.ShouldEqual, 1)
 		})

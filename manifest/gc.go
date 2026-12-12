@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/echoface/be_indexer/internal/filelock"
 )
 
 // GCOptions controls retention when cleaning up unreferenced index generations
@@ -16,8 +18,9 @@ type GCOptions struct {
 	// KeepManifests is the minimum number of most-recent manifests (including
 	// CURRENT) to keep. Values <= 0 default to 3.
 	KeepManifests int
-	// MinAge protects recently created directories/files (e.g. an in-progress
-	// build or concurrent publish) from deletion. Values <= 0 default to 1 hour.
+	// MinAge protects recently created unreferenced directories/files from
+	// deletion. Values <= 0 default to 1 hour. Active builds holding .build.lock
+	// are skipped unconditionally regardless of MinAge.
 	MinAge time.Duration
 	// DryRun reports what would be removed without touching the filesystem.
 	DryRun bool
@@ -41,17 +44,16 @@ type manifestEntry struct {
 	m       Manifest
 }
 
-// GCGenerations safely removes unreferenced manifests, full/delta generation
+// CollectGarbage safely removes unreferenced manifests, full/delta generation
 // directories, and aged orphaned tmp/building-* directories under root.
 //
-// Invariants:
-//   - The manifest referenced by CURRENT and all its referenced full/delta
-//     directories are NEVER removed.
-//   - The newest KeepManifests manifests (ordered by Generation desc, then modTime)
-//     and every full/delta directory they reference are kept.
-//   - Unreferenced entries newer than MinAge are skipped so active builds or
-//     in-flight publishers are never raced.
-func GCGenerations(root string, opts GCOptions) (GCReport, error) {
+// Safety invariants:
+//   - Acquires PUBLISH.lock so concurrent Publish/Rollback calls cannot race GC.
+//   - Re-reads CURRENT inside PUBLISH.lock using ResolveManifestRef and fails
+//     closed on any unreadable/corrupt manifest under manifests/.
+//   - Active builders holding .build.lock inside tmp/building-* are NEVER
+//     removed regardless of directory age.
+func CollectGarbage(root string, opts GCOptions) (GCReport, error) {
 	var report GCReport
 	if root == "" {
 		return report, fmt.Errorf("root is required")
@@ -70,13 +72,19 @@ func GCGenerations(root string, opts GCOptions) (GCReport, error) {
 	}
 	cutoff := nowFn().Add(-minAge)
 
+	pubLock, err := LockPublish(root)
+	if err != nil {
+		return report, fmt.Errorf("lock publish: %w", err)
+	}
+	defer pubLock.Unlock()
+
 	currentBytes, err := os.ReadFile(filepath.Join(root, "CURRENT"))
 	if err != nil {
 		return report, fmt.Errorf("read CURRENT: %w", err)
 	}
-	currentRef := strings.TrimSpace(string(currentBytes))
-	if currentRef == "" {
-		return report, fmt.Errorf("CURRENT is empty")
+	currentName, _, err := ResolveManifestRef(root, string(currentBytes))
+	if err != nil {
+		return report, fmt.Errorf("invalid CURRENT ref: %w", err)
 	}
 
 	manifestsDir := filepath.Join(root, "manifests")
@@ -90,18 +98,24 @@ func GCGenerations(root string, opts GCOptions) (GCReport, error) {
 		if de.IsDir() || strings.HasPrefix(de.Name(), ".tmp-") {
 			continue
 		}
+		if err := validateSafeFileName("manifest file", de.Name()); err != nil {
+			return report, fmt.Errorf("gc aborted: %w", err)
+		}
 		p := filepath.Join(manifestsDir, de.Name())
 		info, err := de.Info()
 		if err != nil {
-			continue
+			return report, fmt.Errorf("gc aborted: stat manifest %s: %w", p, err)
 		}
 		data, err := os.ReadFile(p)
 		if err != nil {
-			continue
+			return report, fmt.Errorf("gc aborted: read manifest %s: %w", p, err)
 		}
 		var m Manifest
 		if err := json.Unmarshal(data, &m); err != nil {
-			continue
+			return report, fmt.Errorf("gc aborted: corrupt manifest %s: %w", p, err)
+		}
+		if err := m.Validate(); err != nil {
+			return report, fmt.Errorf("gc aborted: invalid manifest %s: %w", p, err)
 		}
 		all = append(all, manifestEntry{
 			name:    de.Name(),
@@ -138,14 +152,14 @@ func GCGenerations(root string, opts GCOptions) (GCReport, error) {
 	// Always retain CURRENT first.
 	currentFound := false
 	for _, me := range all {
-		if me.name == currentRef || filepath.Join("manifests", me.name) == filepath.Clean(currentRef) {
+		if me.name == currentName {
 			markKeep(me)
 			currentFound = true
 			break
 		}
 	}
 	if !currentFound {
-		return report, fmt.Errorf("CURRENT manifest %q not found under %s", currentRef, manifestsDir)
+		return report, fmt.Errorf("CURRENT manifest %q not found under %s", currentName, manifestsDir)
 	}
 
 	// Retain top KeepManifests newest manifests.
@@ -214,7 +228,7 @@ func GCGenerations(root string, opts GCOptions) (GCReport, error) {
 		return report, err
 	}
 
-	// Remove aged orphaned tmp/building-* directories.
+	// Remove aged, unlocked orphaned tmp/building-* directories.
 	tmpRoot := filepath.Join(root, "tmp")
 	if entries, err := os.ReadDir(tmpRoot); err == nil {
 		for _, de := range entries {
@@ -226,10 +240,27 @@ func GCGenerations(root string, opts GCOptions) (GCReport, error) {
 				continue
 			}
 			p := filepath.Join(tmpRoot, de.Name())
-			if !opts.DryRun {
-				if err := os.RemoveAll(p); err != nil {
-					return report, err
+			lockPath := filepath.Join(p, filelock.BuildLockFileName)
+			buildLock, acquired, err := filelock.TryLockIfExists(lockPath)
+			if err != nil {
+				return report, fmt.Errorf("probe build lock %s: %w", lockPath, err)
+			}
+			if !acquired {
+				// Active builder holds the lock; skip unconditionally regardless of age.
+				continue
+			}
+			if opts.DryRun {
+				if buildLock != nil {
+					_ = buildLock.Unlock()
 				}
+				report.RemovedTmpDirs = append(report.RemovedTmpDirs, p)
+				continue
+			}
+			if buildLock != nil {
+				_ = buildLock.Unlock()
+			}
+			if err := os.RemoveAll(p); err != nil {
+				return report, err
 			}
 			report.RemovedTmpDirs = append(report.RemovedTmpDirs, p)
 		}

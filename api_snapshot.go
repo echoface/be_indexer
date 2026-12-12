@@ -8,18 +8,18 @@ import (
 )
 
 type (
-	CompositeEngine         = engine.CompositeEngine
-	IndexSnapshot           = engine.IndexSnapshot
-	IndexHolder             = loader.Holder
-	LoaderOptions           = loader.Options
-	SegmentLoadMode         = loader.SegmentLoadMode
-	Manifest                = manifest.Manifest
-	SegmentDescriptor       = manifest.SegmentDescriptor
-	FullIndexDescriptor     = manifest.FullIndexDescriptor
-	DeltaIndexDescriptor    = manifest.DeltaIndexDescriptor
-	SnapshotManifestRequest = builder.SnapshotManifestRequest
-	GCOptions               = manifest.GCOptions
-	GCReport                = manifest.GCReport
+	CompositeEngine      = engine.CompositeEngine
+	IndexHolder          = loader.Holder
+	LoaderOptions        = loader.Options
+	SegmentLoadMode      = loader.SegmentLoadMode
+	Manifest             = manifest.Manifest
+	ManifestStats        = manifest.ManifestStats
+	SegmentDescriptor    = manifest.SegmentDescriptor
+	FullIndexDescriptor  = manifest.FullIndexDescriptor
+	DeltaIndexDescriptor = manifest.DeltaIndexDescriptor
+	PublishRequest       = builder.PublishRequest
+	GCOptions            = manifest.GCOptions
+	GCReport             = manifest.GCReport
 )
 
 const (
@@ -31,20 +31,9 @@ const (
 
 var ErrManifestExists = manifest.ErrManifestExists
 
-// NewCompositeEngine assembles an immutable serving snapshot. Use OpenIndex to
-// load artifacts and apply latest-version visibility masks automatically.
-func NewCompositeEngine(snapshot *IndexSnapshot) *CompositeEngine {
-	return engine.NewCompositeEngine(snapshot)
-}
-
 // OpenIndex loads CURRENT into an owned full+delta engine. Close it after use.
 func OpenIndex(root string, fields Schema, opts LoaderOptions) (*CompositeEngine, error) {
 	return loader.OpenIndex(root, fields, opts)
-}
-
-// LoadSnapshot loads an owned snapshot without wrapping it in a CompositeEngine.
-func LoadSnapshot(root string, fields Schema, opts LoaderOptions) (*IndexSnapshot, error) {
-	return loader.LoadSnapshot(root, fields, opts)
 }
 
 // NewIndexHolder loads an index and manages concurrent queries and snapshot reloads.
@@ -52,26 +41,21 @@ func NewIndexHolder(root string, fields Schema, opts LoaderOptions) (*IndexHolde
 	return loader.NewHolder(root, fields, opts)
 }
 
-// NewSnapshotManifest constructs and validates metadata for a full+delta generation.
-func NewSnapshotManifest(req SnapshotManifestRequest) (Manifest, error) {
-	return builder.NewSnapshotManifest(req)
+// Publish builds and validates the generation manifest, verifies all referenced
+// artifacts exist under root, creates manifests/manifest-XXXXXX.json, and
+// atomically updates CURRENT under PUBLISH.lock.
+func Publish(root string, req PublishRequest) (Manifest, error) {
+	return builder.Publish(root, req)
 }
 
-// PublishManifest creates an immutable manifest and atomically updates CURRENT.
-func PublishManifest(root, name string, m Manifest) error {
-	return manifest.PublishManifest(root, name, m)
+// Rollback atomically switches CURRENT back to a previously published, still
+// complete generation manifest under PUBLISH.lock.
+func Rollback(root string, generation uint64) (Manifest, error) {
+	return manifest.Rollback(root, generation)
 }
 
-// PublishCurrent atomically selects an already published manifest reference.
-func PublishCurrent(root, ref string) error { return manifest.PublishCurrent(root, ref) }
-
-// WriteDocIDsSidecar writes a deterministic signed-ID sidecar and its checksum.
-func WriteDocIDsSidecar(dir, name string, ids []DocID) (string, string, error) {
-	return manifest.WriteDocIDsSidecar(dir, name, ids)
-}
-
-// GCGenerations safely removes unreferenced old manifests, full/delta generation
+// CollectGarbage safely removes unreferenced old manifests, full/delta generation
 // directories, and aged orphaned tmp/building-* directories under root.
-func GCGenerations(root string, opts GCOptions) (GCReport, error) {
-	return manifest.GCGenerations(root, opts)
+func CollectGarbage(root string, opts GCOptions) (GCReport, error) {
+	return manifest.CollectGarbage(root, opts)
 }

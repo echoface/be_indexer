@@ -255,6 +255,9 @@ func (b *SegmentBuilder) writeWildcardsBlock(blockIndex map[string]BlockDef) err
 		}
 	}
 	wcSum := b.finishBlock()
+	if _, exists := blockIndex[wildcardsBlockName]; exists {
+		return fmt.Errorf("duplicate wildcards block %q", wildcardsBlockName)
+	}
 	blockIndex[wildcardsBlockName] = BlockDef{
 		Kind:     BlockKindWildcards,
 		Offset:   wcOff,

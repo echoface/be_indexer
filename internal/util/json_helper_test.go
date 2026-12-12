@@ -8,12 +8,10 @@ import (
 
 func TestJSONPretty(t *testing.T) {
 	convey.Convey("test json string", t, func() {
-
 		s := JSONPretty(nil)
 		convey.So(s, convey.ShouldEqual, "null")
 
-		v := struct {
-		}{}
+		v := struct{}{}
 		s = JSONPretty(v)
 		convey.So(s, convey.ShouldEqual, "{}")
 	})
@@ -24,8 +22,7 @@ func TestJSONString(t *testing.T) {
 		s := JSONString(nil)
 		convey.So(s, convey.ShouldEqual, "null")
 
-		v := struct {
-		}{}
+		v := struct{}{}
 		s = JSONString(v)
 		convey.So(s, convey.ShouldEqual, "{}")
 	})

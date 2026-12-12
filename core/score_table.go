@@ -60,10 +60,14 @@ func NewDenseScoreTable(base DocID, scores []float64) *DenseScoreTable {
 }
 
 func (t *DenseScoreTable) Score(id DocID) (float64, bool) {
-	if id < t.base || id >= t.base+DocID(len(t.scores)) {
+	if id < t.base {
 		return 0, false
 	}
-	s := t.scores[id-t.base]
+	idx := uint64(id) - uint64(t.base)
+	if idx >= uint64(len(t.scores)) {
+		return 0, false
+	}
+	s := t.scores[idx]
 	return s, !math.IsNaN(s)
 }
 

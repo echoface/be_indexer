@@ -39,7 +39,7 @@ type FlatPostingList struct {
 // On the hot query path, prefer BlockContext.EmitPostingRef / CursorSink so
 // Block128 lists use lazy zero-allocation PackedPostingCursor decoding.
 func NewPostingListAt(block []byte, ref PostingRef) (*FlatPostingList, error) {
-	if err := validatePostingRef(block, ref); err != nil {
+	if err := ValidatePostingRef(block, ref); err != nil {
 		return nil, err
 	}
 	flags := binary.LittleEndian.Uint32(block[ref.Offset+4 : ref.Offset+8])
@@ -58,7 +58,7 @@ func NewPostingListAt(block []byte, ref PostingRef) (*FlatPostingList, error) {
 // NewPostingCursorAt returns a PostingIterator for ref, using a zero-copy
 // FlatPostingCursor for Raw postings and a lazy PackedPostingCursor for Block128.
 func NewPostingCursorAt(block []byte, ref PostingRef) (core.PostingIterator, error) {
-	if err := validatePostingRef(block, ref); err != nil {
+	if err := ValidatePostingRef(block, ref); err != nil {
 		return nil, err
 	}
 	flags := binary.LittleEndian.Uint32(block[ref.Offset+4 : ref.Offset+8])
@@ -103,9 +103,11 @@ func mapEntryIDs(raw []byte, count uint32) []core.EntryID {
 	return mapLittleEndian[core.EntryID](raw, count, nativeLittleEndian)
 }
 
-// validatePostingRef verifies a cross-block reference without scanning EntryIDs.
+// ValidatePostingRef verifies a cross-block reference without scanning EntryIDs.
 // Supports both Raw (flags=0) and Block128 (flags=1) posting lists.
-func validatePostingRef(block []byte, ref PostingRef) error {
+// Custom containers implementing segment.IndexValidator should call this for
+// every PostingRef stored inside their index blocks.
+func ValidatePostingRef(block []byte, ref PostingRef) error {
 	if ref.Offset > uint64(len(block)) || uint64(len(block))-ref.Offset < postingHeaderSize {
 		return fmt.Errorf("posting ref out of range: offset=%d count=%d block=%d", ref.Offset, ref.Count, len(block))
 	}

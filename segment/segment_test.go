@@ -35,7 +35,7 @@ func TestBuilderReader(t *testing.T) {
 	}
 
 	// Read existing term
-	pi, err := reader.GetPostingsByTerm("age", "18")
+	pi, err := reader.getPostingsByTerm("age", "18")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +44,7 @@ func TestBuilderReader(t *testing.T) {
 	}
 
 	// Read another existing term
-	pi2, err := reader.GetPostingsByTerm("age", "25")
+	pi2, err := reader.getPostingsByTerm("age", "25")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +53,7 @@ func TestBuilderReader(t *testing.T) {
 	}
 
 	// Read missing term
-	pi3, err := reader.GetPostingsByTerm("age", "100")
+	pi3, err := reader.getPostingsByTerm("age", "100")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +62,7 @@ func TestBuilderReader(t *testing.T) {
 	}
 
 	// Read missing field
-	_, err = reader.GetPostingsByTerm("unknown", "18")
+	_, err = reader.getPostingsByTerm("unknown", "18")
 	if err != core.ErrUnknownQueryField {
 		t.Fatalf("expected ErrUnknownQueryField, got %v", err)
 	}
@@ -119,7 +119,7 @@ func TestBuilderRangeRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	collect := func(q int64) []core.EntryID {
-		iters, err := reader.GetRangePostings("age", q)
+		iters, err := reader.getRangePostings("age", q)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -184,7 +184,7 @@ func TestBuilderReaderV5MetadataWildcardsAndChecksum(t *testing.T) {
 	if len(gotWildcards) != 2 || gotWildcards[0] != 10 || gotWildcards[1] != 30 {
 		t.Fatalf("wildcards mismatch: %v", gotWildcards)
 	}
-	it, err := reader.GetPostingsByTerm("age", "18")
+	it, err := reader.getPostingsByTerm("age", "18")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -371,7 +371,7 @@ func corruptSegmentWithBlock(block BlockDef) []byte {
 		DocCount: 1,
 		Fields:   []FieldMetadata{{Name: "age", IndexType: core.IndexNameDefault, Encoder: core.IndexNameDefault}},
 		BlockIndex: map[string]BlockDef{
-			"k1_age_dict": block,
+			dictBlockName("age"): block,
 		},
 	}
 	metaBytes, err := json.Marshal(badMeta)

@@ -4,7 +4,12 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"math"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 	"unsafe"
 
@@ -131,6 +136,177 @@ func TestSegmentCrossBlockValidation(t *testing.T) {
 			}
 		}
 	})
+
+	Convey("tampered block key or container kind mismatches are rejected on open", t, func() {
+		buf := new(bytes.Buffer)
+		b := NewInMemorySegmentBuilder(buf)
+		So(b.AddField("a", core.FieldOption{IndexType: core.IndexNameDefault}), ShouldBeNil)
+		So(b.AddRecord("a", "term", []core.EntryID{mkE(1, 1)}), ShouldBeNil)
+		So(b.Write(), ShouldBeNil)
+		data := buf.Bytes()
+		off := binary.LittleEndian.Uint64(data[len(data)-8:])
+
+		rewriteMeta := func(src []byte, srcOff uint64, mutate func(*MetaBlock)) []byte {
+			var meta MetaBlock
+			So(json.Unmarshal(src[srcOff:len(src)-8], &meta), ShouldBeNil)
+			mutate(&meta)
+			mb, err := json.Marshal(meta)
+			So(err, ShouldBeNil)
+			out := append(append([]byte(nil), src[:srcOff]...), mb...)
+			return binary.LittleEndian.AppendUint64(out, srcOff)
+		}
+
+		// 1. Mismatched BlockIndex map key vs Field/Kind.
+		badKey := rewriteMeta(data, off, func(m *MetaBlock) {
+			def := m.BlockIndex[dictBlockName("a")]
+			delete(m.BlockIndex, dictBlockName("a"))
+			m.BlockIndex["a_dict"] = def
+		})
+		for _, mode := range []BlockChecksumMode{BlockChecksumOnOpen, BlockChecksumDisabled} {
+			_, err := NewSegmentReaderWithOptions(badKey, ReaderOptions{BlockChecksumMode: mode})
+			So(err, ShouldNotBeNil)
+		}
+
+		// 2. Deleting index block while leaving postings block must fail open validation.
+		missingIdx := rewriteMeta(data, off, func(m *MetaBlock) {
+			delete(m.BlockIndex, dictBlockName("a"))
+		})
+		for _, mode := range []BlockChecksumMode{BlockChecksumOnOpen, BlockChecksumDisabled} {
+			_, err := NewSegmentReaderWithOptions(missingIdx, ReaderOptions{BlockChecksumMode: mode})
+			So(err, ShouldNotBeNil)
+		}
+
+		// 3. Index block kind disagreeing with field IndexType must fail.
+		abuf := new(bytes.Buffer)
+		ab := NewInMemorySegmentBuilder(abuf)
+		So(ab.AddField("k", core.FieldOption{IndexType: core.IndexNameACMatcher, Encoder: core.IndexNameACMatcher}), ShouldBeNil)
+		So(ab.AddRecord("k", "term", []core.EntryID{mkE(1, 1)}), ShouldBeNil)
+		So(ab.Write(), ShouldBeNil)
+		adata := abuf.Bytes()
+		aoff := binary.LittleEndian.Uint64(adata[len(adata)-8:])
+		wrongKind := rewriteMeta(adata, aoff, func(m *MetaBlock) {
+			m.Fields[0].IndexType = core.IndexNameDefault
+			h, err := schemaHashFromFieldDumps(m.Fields)
+			So(err, ShouldBeNil)
+			m.SchemaHash = h
+		})
+		for _, mode := range []BlockChecksumMode{BlockChecksumOnOpen, BlockChecksumDisabled} {
+			_, err := NewSegmentReaderWithOptions(wrongKind, ReaderOptions{BlockChecksumMode: mode})
+			So(err, ShouldNotBeNil)
+		}
+	})
+}
+
+func TestBlockWriterRejectsDuplicateAndOpenStream(t *testing.T) {
+	buf := new(bytes.Buffer)
+	var off uint64
+	idx := map[string]BlockDef{}
+	sums := map[string]string{}
+	bw := newSegmentBlockWriter("tag", buf, &off, idx, sums)
+	s1, err := bw.OpenBlock("dict")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bw.OpenBlock("dict"); err == nil {
+		t.Fatal("expected error opening second block stream while first is open")
+	}
+	_, _ = s1.Write([]byte("hello"))
+	if err := s1.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := bw.WriteBlock("dict", []byte("world")); err == nil || !strings.Contains(err.Error(), "duplicate block") {
+		t.Fatalf("expected duplicate block error, got %v", err)
+	}
+}
+
+func TestSegmentReader_LifecycleNoFinalizerUAFAndClosedErrors(t *testing.T) {
+	buf := new(bytes.Buffer)
+	b := NewInMemorySegmentBuilder(buf)
+	if err := b.AddField("city", core.FieldOption{}); err != nil {
+		t.Fatal(err)
+	}
+	e := mkE(1, 42)
+	if err := b.AddRecord("city", "bj", []core.EntryID{e}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Write(); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "seg.bei")
+	if err := os.WriteFile(path, buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var closeReader func() error
+	resolved := func() *ResolvedField {
+		sr, err := OpenSegmentFile(path, OpenFileOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		closeReader = sr.Close
+		rf, ok := sr.ResolveField("city")
+		if !ok {
+			t.Fatal("expected ResolveField to succeed")
+		}
+		return rf
+	}()
+
+	for i := 0; i < 5; i++ {
+		runtime.GC()
+	}
+	iters, err := resolved.MatchQuery(core.IndexNameDefault, core.StringQueryKey("bj"))
+	if err != nil {
+		t.Fatalf("MatchQuery after GC failed: %v", err)
+	}
+	if len(iters) != 1 || iters[0].Current() != e {
+		t.Fatalf("unexpected iterator after GC: %+v", iters)
+	}
+
+	if err := closeReader(); err != nil {
+		t.Fatal(err)
+	}
+	if err := closeReader(); err != nil {
+		t.Fatalf("idempotent Close failed: %v", err)
+	}
+	if _, err := resolved.MatchQuery(core.IndexNameDefault, core.StringQueryKey("bj")); !errors.Is(err, ErrReaderClosed) {
+		t.Fatalf("expected ErrReaderClosed after Close, got %v", err)
+	}
+
+	sr, err := OpenSegmentFile(path, OpenFileOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sr.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := sr.ResolveField("city"); ok {
+		t.Fatal("ResolveField must return false after Close")
+	}
+	if wc := sr.Wildcards(); wc != nil {
+		t.Fatalf("Wildcards must return nil after Close, got %v", wc)
+	}
+}
+
+func TestACBuilderRejectsEmptyAndInvalidUTF8(t *testing.T) {
+	b := NewACBuilder(BuilderEnv{})
+	if err := b.AddRecord("", []core.EntryID{mkE(1, 1)}); !errors.Is(err, core.ErrEmptyConstraint) {
+		t.Fatalf("AddRecord empty expected ErrEmptyConstraint, got %v", err)
+	}
+	if err := b.AddRecord("\xff", []core.EntryID{mkE(1, 1)}); err == nil {
+		t.Fatal("AddRecord invalid UTF-8 should fail")
+	}
+	if err := b.AddPosting("", PostingRef{Count: 1}); !errors.Is(err, core.ErrEmptyConstraint) {
+		t.Fatalf("AddPosting empty expected ErrEmptyConstraint, got %v", err)
+	}
+	if len(b.refs) != 0 {
+		t.Fatalf("failed AddPosting mutated b.refs: %d", len(b.refs))
+	}
+	if err := b.AddPosting("\xff", PostingRef{Count: 1}); err == nil {
+		t.Fatal("AddPosting invalid UTF-8 should fail")
+	}
+	if len(b.refs) != 0 {
+		t.Fatalf("failed AddPosting mutated b.refs: %d", len(b.refs))
+	}
 }
 
 func FuzzRangeReader(f *testing.F) {

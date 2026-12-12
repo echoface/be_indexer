@@ -18,6 +18,7 @@ type segmentBlockWriter struct {
 	blockIndex  map[string]BlockDef
 	checksums   map[string]string
 	curChecksum hash.Hash
+	openStream  bool
 }
 
 func newSegmentBlockWriter(
@@ -52,9 +53,19 @@ func (bw *segmentBlockWriter) WriteBlock(kind string, data []byte) error {
 // blockStream feeds bytes straight through writeBytes (advancing the shared
 // offset and checksum) so a large payload never has to be buffered.
 func (bw *segmentBlockWriter) OpenBlock(kind string) (BlockStream, error) {
+	if bw.field == "" {
+		return nil, fmt.Errorf("segmentBlockWriter: empty field name")
+	}
+	if kind == "" || kind == BlockKindWildcards {
+		return nil, fmt.Errorf("segmentBlockWriter: invalid block kind %q", kind)
+	}
+	if bw.openStream {
+		return nil, fmt.Errorf("segmentBlockWriter: previous block stream still open")
+	}
 	if err := bw.alignTo8(); err != nil {
 		return nil, err
 	}
+	bw.openStream = true
 	bw.beginChecksum()
 	return &blockStream{bw: bw, kind: kind, offset: *bw.off}, nil
 }
@@ -82,8 +93,12 @@ func (s *blockStream) Close() error {
 	}
 	s.closed = true
 	bw := s.bw
+	bw.openStream = false
 	sum := bw.finishChecksum()
-	name := bw.field + "_" + s.kind
+	name := blockKey(bw.field, s.kind)
+	if _, exists := bw.blockIndex[name]; exists {
+		return fmt.Errorf("segmentBlockWriter: duplicate block %q (field=%q kind=%q)", name, bw.field, s.kind)
+	}
 	bw.blockIndex[name] = BlockDef{
 		Field:  bw.field,
 		Kind:   s.kind,

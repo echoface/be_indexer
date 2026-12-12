@@ -8,9 +8,10 @@ require (
 	github.com/anknown/ahocorasick v0.0.0-20190904063843-d75dbd5169c0
 	github.com/blevesearch/mmap-go v1.2.0
 	github.com/blevesearch/vellum v1.2.0
-	github.com/echoface/proximityhash v0.0.0-20230211105152-91366992edfe
+	github.com/echoface/proximityhash v0.0.0-20230212072257-53d0e9600f27
 	github.com/mmcloughlin/geohash v0.10.0
 	github.com/smartystreets/goconvey v1.7.2
+	golang.org/x/sys v0.40.0
 )
 
 require (
@@ -21,5 +22,4 @@ require (
 	github.com/jtolds/gls v4.20.0+incompatible // indirect
 	github.com/mschoch/smat v0.2.0 // indirect
 	github.com/smartystreets/assertions v1.2.0 // indirect
-	golang.org/x/sys v0.40.0 // indirect
 )

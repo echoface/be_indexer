@@ -4,6 +4,7 @@ import (
 	"io"
 
 	"github.com/echoface/be_indexer/builder"
+	"github.com/echoface/be_indexer/core"
 )
 
 type (
@@ -28,9 +29,10 @@ const (
 )
 
 var (
-	ErrGenerationExists = builder.ErrGenerationExists
-	ErrBuilderClosed    = builder.ErrBuilderClosed
-	ErrTooManyMutations = builder.ErrTooManyMutations
+	ErrGenerationExists   = builder.ErrGenerationExists
+	ErrBuilderClosed      = builder.ErrBuilderClosed
+	ErrTooManyChangedDocs = builder.ErrTooManyChangedDocs
+	ErrEmptyConstraint    = core.ErrEmptyConstraint
 )
 
 // BuildSegment compiles a document corpus into one Segment v6. The caller owns w.

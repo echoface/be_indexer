@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/echoface/be_indexer/builder"
 	"github.com/echoface/be_indexer/core"
@@ -518,7 +519,7 @@ func TestFullIndexBuilderCloseIdempotentAbortsTmp(t *testing.T) {
 	}
 }
 
-func TestDeltaIndexBuilderMaxMutations(t *testing.T) {
+func TestDeltaIndexBuilderMaxChangedDocsAndCompaction(t *testing.T) {
 	root := t.TempDir()
 	b, err := builder.NewDeltaIndexBuilder(builder.DeltaIndexBuildOption{
 		Root:                   root,
@@ -526,18 +527,149 @@ func TestDeltaIndexBuilderMaxMutations(t *testing.T) {
 		FromWatermarkExclusive: 10,
 		ToWatermarkInclusive:   11,
 		Fields:                 artifactFields(),
-		MaxMutations:           1,
+		MaxChangedDocs:         1,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer b.Close()
-	if err := b.AddMutation(builder.Mutation{DocID: 1, Version: 1, Op: builder.MutationDelete}); err != nil {
-		t.Fatal(err)
+
+	// 10,000 updates to the same DocID compact in-place to 1 changed doc and succeed under MaxChangedDocs=1.
+	for i := 0; i < 10_000; i++ {
+		doc := core.NewDocument(1).AddConjunction(core.NewConjunction().In("a", i+1))
+		if err := b.AddMutation(builder.Mutation{DocID: 1, Version: uint64(i + 1), Op: builder.MutationUpsert, Document: doc}); err != nil {
+			t.Fatalf("update %d for same DocID failed: %v", i, err)
+		}
+		if doc.Version != 0 {
+			t.Fatalf("AddMutation mutated caller Document.Version: %d", doc.Version)
+		}
 	}
-	if err := b.AddMutation(builder.Mutation{DocID: 2, Version: 1, Op: builder.MutationDelete}); !errors.Is(err, builder.ErrTooManyMutations) {
-		t.Fatalf("expected ErrTooManyMutations, got %v", err)
+	// Adding a second unique DocID exceeds MaxChangedDocs=1.
+	if err := b.AddMutation(builder.Mutation{DocID: 2, Version: 1, Op: builder.MutationDelete}); !errors.Is(err, builder.ErrTooManyChangedDocs) {
+		t.Fatalf("expected ErrTooManyChangedDocs, got %v", err)
 	}
+}
+
+func TestDeltaIndexBuilderFailSkipAndFailFastAtAddMutation(t *testing.T) {
+	fields := core.Schema{
+		"a": {Encoder: "number"},
+	}
+
+	t.Run("FailFast fails immediately in AddMutation", func(t *testing.T) {
+		b, err := builder.NewDeltaIndexBuilder(builder.DeltaIndexBuildOption{
+			Root:                   t.TempDir(),
+			Generation:             2,
+			FromWatermarkExclusive: 1,
+			ToWatermarkInclusive:   2,
+			Fields:                 fields,
+			FailMode:               builder.FailFast,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer b.Close()
+		badDoc := core.NewDocument(1).AddConjunction(core.NewConjunction().In("unknown", "x"))
+		if err := b.AddMutation(builder.Mutation{DocID: 1, Version: 1, Op: builder.MutationUpsert, Document: badDoc}); err == nil {
+			t.Fatal("expected FailFast error in AddMutation")
+		}
+	})
+
+	t.Run("FailSkip skips invalid mutations and preserves prior valid state", func(t *testing.T) {
+		root := t.TempDir()
+		var skipped []core.DocID
+		b, err := builder.NewDeltaIndexBuilder(builder.DeltaIndexBuildOption{
+			Root:                   root,
+			Generation:             2,
+			FromWatermarkExclusive: 10,
+			ToWatermarkInclusive:   11,
+			Fields:                 fields,
+			FailMode:               builder.FailSkip,
+			OnSkip:                 func(id core.DocID, _ error) { skipped = append(skipped, id) },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer b.Close()
+
+		// Valid doc 1 at v1, followed by invalid doc 1 at v2 (must be ignored, keeping v1!).
+		if err := b.AddMutation(builder.Mutation{
+			DocID: 1, Version: 1, Op: builder.MutationUpsert,
+			Document: core.NewDocument(1).AddConjunction(core.NewConjunction().In("a", 10)),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := b.AddMutation(builder.Mutation{
+			DocID: 1, Version: 2, Op: builder.MutationUpsert,
+			Document: core.NewDocument(1).AddConjunction(core.NewConjunction().In("a", "not-a-number")),
+		}); err != nil {
+			t.Fatalf("FailSkip should swallow encode error, got %v", err)
+		}
+		// Unindexed field on doc 2, empty constraint on doc 3, bad number on doc 4.
+		for _, tc := range []builder.Mutation{
+			{DocID: 2, Version: 1, Op: builder.MutationUpsert, Document: core.NewDocument(2).AddConjunction(core.NewConjunction().In("unknown", 1))},
+			{DocID: 3, Version: 1, Op: builder.MutationUpsert, Document: core.NewDocument(3).AddConjunction(core.NewConjunction().In("a", []int{}))},
+		} {
+			if err := b.AddMutation(tc); err != nil {
+				t.Fatalf("FailSkip should swallow error for doc %d, got %v", tc.DocID, err)
+			}
+		}
+		if b.SkippedCount() != 3 || len(skipped) != 3 {
+			t.Fatalf("unexpected skipped count=%d ids=%v", b.SkippedCount(), skipped)
+		}
+
+		// Valid doc 5 at v1.
+		if err := b.AddMutation(builder.Mutation{
+			DocID: 5, Version: 1, Op: builder.MutationUpsert,
+			Document: core.NewDocument(5).AddConjunction(core.NewConjunction().In("a", 50)),
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		full := buildFull(t, builder.FullIndexBuildOption{
+			Root: root, Generation: 1, SnapshotWatermark: 10, Fields: fields,
+		}, []*core.Document{
+			core.NewDocument(1).AddConjunction(core.NewConjunction().In("a", 99)),
+		})
+		deltaDesc, err := b.Build()
+		if err != nil {
+			t.Fatalf("Delta Build failed after FailSkip: %v", err)
+		}
+		if deltaDesc.ChangedDocCount != 2 {
+			t.Fatalf("expected 2 changed docs (1, 5), got %d", deltaDesc.ChangedDocCount)
+		}
+		m, err := builder.NewSnapshotManifest(builder.SnapshotManifestRequest{
+			IndexName: "delta-failskip", Generation: 2, Fields: fields,
+			Full: full, Deltas: []manifest.DeltaIndexDescriptor{deltaDesc},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := manifest.PublishManifest(root, "manifest-000002.json", m); err != nil {
+			t.Fatal(err)
+		}
+		ce, err := loader.OpenIndex(root, fields, loader.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ce.Close()
+
+		// Doc 1 retains valid v1 upsert (a=10), not stale full (a=99) or skipped v2.
+		res, err := ce.Retrieve(core.Assignments{"a": 10})
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertArtifactIDs(t, res, 1)
+		res, err = ce.Retrieve(core.Assignments{"a": 99})
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertArtifactIDs(t, res)
+		res, err = ce.Retrieve(core.Assignments{"a": 50})
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertArtifactIDs(t, res, 5)
+	})
 }
 
 func TestOpenIndexMultipleDeltasDeleteThenRecreate(t *testing.T) {
@@ -598,4 +730,87 @@ func TestOpenIndexMultipleDeltasDeleteThenRecreate(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertArtifactIDs(t, ids, 7)
+}
+
+func TestPublishBuiltDirStripsTempArtifactsAndGCRespectsBuildLock(t *testing.T) {
+	root := t.TempDir()
+	fields := artifactFields()
+
+	// Build full gen 1 with small spill/wildcard budgets to force .runs and .wildcard-runs creation.
+	fb, err := builder.NewFullIndexBuilder(builder.FullIndexBuildOption{
+		Root:              root,
+		Generation:        1,
+		SnapshotWatermark: 10,
+		Fields:            fields,
+		Options: builder.BuildDirectoryOptions{
+			MaxSpillBufferBytes:        64,
+			MaxWildcardEntriesInMemory: 1,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fb.Close()
+	if err := fb.AddDocument(core.NewDocument(1).AddConjunction(core.NewConjunction().In("a", 1))); err != nil {
+		t.Fatal(err)
+	}
+	if err := fb.AddDocument(core.NewDocument(2).AddConjunction(core.NewConjunction().Exclude("a", 99))); err != nil {
+		t.Fatal(err)
+	}
+	fullDesc, err := fb.Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Published generation directory must NOT contain leftover .runs, .wildcard-runs, or .build.lock.
+	for _, artifact := range []string{".runs", ".wildcard-runs", ".build.lock"} {
+		if _, err := os.Stat(filepath.Join(root, fullDesc.Path, artifact)); !os.IsNotExist(err) {
+			t.Fatalf("published generation dir contains leftover %s", artifact)
+		}
+	}
+
+	if _, err := builder.Publish(root, builder.PublishRequest{
+		IndexName:  "clean-test",
+		Generation: 1,
+		Fields:     fields,
+		Full:       fullDesc,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Start a second FullIndexBuilder (gen 2), backdate its tmp dir mtime past MinAge,
+	// and verify CollectGarbage refuses to remove it while the builder is alive.
+	fb2, err := builder.NewFullIndexBuilder(builder.FullIndexBuildOption{
+		Root:              root,
+		Generation:        2,
+		SnapshotWatermark: 20,
+		Fields:            fields,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fb2.Close()
+
+	matches, err := filepath.Glob(filepath.Join(root, "tmp", "building-full-*"))
+	if err != nil || len(matches) != 1 {
+		t.Fatalf("expected 1 active building tmp dir, got %v (err=%v)", matches, err)
+	}
+	ancient := time.Now().Add(-10 * time.Hour)
+	if err := os.Chtimes(matches[0], ancient, ancient); err != nil {
+		t.Fatal(err)
+	}
+
+	rep, err := manifest.CollectGarbage(root, manifest.GCOptions{
+		KeepManifests: 1,
+		MinAge:        time.Minute,
+	})
+	if err != nil {
+		t.Fatalf("CollectGarbage failed: %v", err)
+	}
+	if len(rep.RemovedTmpDirs) != 0 {
+		t.Fatalf("CollectGarbage deleted active builder tmp dir: %v", rep.RemovedTmpDirs)
+	}
+	if _, err := os.Stat(matches[0]); err != nil {
+		t.Fatalf("active builder tmp dir should still exist: %v", err)
+	}
 }

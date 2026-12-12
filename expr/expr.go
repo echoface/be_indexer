@@ -13,8 +13,10 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"reflect"
 
 	"github.com/echoface/be_indexer/core"
+	"github.com/echoface/be_indexer/internal/util"
 )
 
 const DefaultMaxConjunctions = 255
@@ -201,6 +203,16 @@ func expandDNF(e Expr, negated bool, limit int) ([]clause, error) {
 	case eqExpr:
 		if n.field == "" {
 			return nil, fmt.Errorf("%w: empty field name", ErrInvalidPredicate)
+		}
+		if util.NilInterface(n.values) {
+			return nil, fmt.Errorf("%w: %w: field %q has empty value set", ErrInvalidPredicate, core.ErrEmptyConstraint, n.field)
+		}
+		rv := reflect.ValueOf(n.values)
+		switch rv.Kind() {
+		case reflect.Slice, reflect.Array, reflect.Map:
+			if rv.Len() == 0 {
+				return nil, fmt.Errorf("%w: %w: field %q has empty value set", ErrInvalidPredicate, core.ErrEmptyConstraint, n.field)
+			}
 		}
 		incl := n.incl
 		if negated {

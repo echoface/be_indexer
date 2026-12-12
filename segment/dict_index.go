@@ -21,7 +21,7 @@ func (c DictIndex) Validate(ctx BlockContext) error {
 		return nil
 	}
 	for _, item := range c.dict.items {
-		if err := validatePostingRef(ctx.PostingBlock, PostingRef{Offset: item.postingOff, Count: item.postingCount}); err != nil {
+		if err := ValidatePostingRef(ctx.PostingBlock, PostingRef{Offset: item.postingOff, Count: item.postingCount}); err != nil {
 			return err
 		}
 	}
@@ -55,6 +55,7 @@ func init() {
 			return NewDictReader(dict), nil
 		},
 		Builder: func(env BuilderEnv) IndexBuilder { return NewDictBuilder(env) },
+		Match:   ExactTermMatcher,
 	})
 }
 

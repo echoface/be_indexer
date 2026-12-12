@@ -9,8 +9,9 @@ import (
 	"testing"
 
 	be "github.com/echoface/be_indexer"
-	"github.com/echoface/be_indexer/container/geo"
 	"github.com/echoface/be_indexer/core"
+	example "github.com/echoface/be_indexer/examples/custom_container"
+	"github.com/echoface/be_indexer/internal/oracletest"
 	"github.com/echoface/be_indexer/oracle"
 )
 
@@ -112,7 +113,7 @@ func TestRangeNewOperatorsAndMultiValueShadowOracle(t *testing.T) {
 		} else {
 			assigns["age"] = []int{rng.Intn(60), rng.Intn(60), rng.Intn(60)}
 		}
-		want, err := oracle.MatchDocuments(docs, assigns)
+		want, err := oracletest.MatchDocuments(docs, assigns)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -139,21 +140,21 @@ func TestExplainDocumentAllContainers(t *testing.T) {
 		"city":    {IndexType: be.IndexNameDefault},
 		"age":     {IndexType: be.IndexNameExtendRange, Encoder: be.IndexNameExtendRange},
 		"keyword": {IndexType: be.IndexNameACMatcher, Encoder: be.IndexNameACMatcher},
-		"loc":     {IndexType: be.IndexNameDefault, Encoder: geo.EncoderName},
+		"path":    {IndexType: example.IndexName, Encoder: example.IndexName},
 	}
 	doc := be.NewDocument(42).AddConjunction(
 		be.NewConjunction().
 			In("city", "bj").
 			GreaterOrEqual("age", 18).
 			In("keyword", "golang").
-			In("loc", geo.GeoParam{Lat: 39.9042, Lng: 116.4074, Radius: 5000}),
+			In("path", "/api"),
 	)
 
 	exp, err := be.ExplainDocument(schema, doc, be.Assignments{
 		"city":    "bj",
 		"age":     25,
 		"keyword": "I write golang code",
-		"loc":     geo.GeoQuery{Lat: 39.905, Lng: 116.408},
+		"path":    "/api/v1/users",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -166,7 +167,7 @@ func TestExplainDocumentAllContainers(t *testing.T) {
 	expMiss, err := be.ExplainDocument(schema, doc, be.Assignments{
 		"city":    "sh",
 		"keyword": "golang",
-		"loc":     geo.GeoQuery{Lat: 39.905, Lng: 116.408},
+		"path":    "/api/v1/users",
 	})
 	if err != nil {
 		t.Fatal(err)

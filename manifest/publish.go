@@ -10,11 +10,25 @@ import (
 	"sort"
 
 	"github.com/echoface/be_indexer/core"
+	"github.com/echoface/be_indexer/internal/filelock"
 )
 
 // ErrManifestExists is returned when publishing would overwrite an immutable
 // manifest reference. Callers must choose a new manifest name for new content.
 var ErrManifestExists = errors.New("manifest already exists")
+
+// LockPublish acquires the root-level publication/GC advisory lock.
+func LockPublish(root string) (*filelock.Lock, error) {
+	if root == "" {
+		return nil, fmt.Errorf("index root is required")
+	}
+	return filelock.LockBlocking(filepath.Join(root, filelock.PublishLockFileName))
+}
+
+// SyncDirBestEffort flushes directory metadata updates where supported by the OS.
+func SyncDirBestEffort(dir string) error {
+	return syncDirBestEffort(dir)
+}
 
 // AtomicWriteFile writes data to path via a temporary file in the same
 // directory and then atomically renames it into place.
@@ -102,41 +116,122 @@ func atomicCreateFile(path string, data []byte, perm os.FileMode) error {
 	return syncDirBestEffort(dir)
 }
 
-// PublishCurrent atomically switches CURRENT to manifestRef.
-func PublishCurrent(root, manifestRef string) error {
-	if manifestRef == "" {
-		return fmt.Errorf("manifest ref is required")
+func publishCurrentLocked(root, manifestRef string) error {
+	name, _, err := ResolveManifestRef(root, manifestRef)
+	if err != nil {
+		return err
 	}
-	return AtomicWriteFile(filepath.Join(root, "CURRENT"), []byte(manifestRef+"\n"), 0o644)
+	return AtomicWriteFile(filepath.Join(root, "CURRENT"), []byte(name+"\n"), 0o644)
 }
 
-// PublishManifest creates immutable manifests/<manifestName> and then atomically
-// updates CURRENT. Reusing a manifest name is rejected.
-func PublishManifest(root, manifestName string, m Manifest) error {
-	if manifestName == "" {
-		return fmt.Errorf("manifest name is required")
+// PublishCurrent atomically switches CURRENT to a validated manifestRef under PUBLISH.lock.
+func PublishCurrent(root, manifestRef string) error {
+	lk, err := LockPublish(root)
+	if err != nil {
+		return err
 	}
-	if filepath.IsAbs(manifestName) || filepath.Dir(manifestName) != "." {
-		return fmt.Errorf("manifest name must be a file name, got %q", manifestName)
+	defer lk.Unlock()
+	return publishCurrentLocked(root, manifestRef)
+}
+
+func publishManifest(root, manifestName string, m Manifest, verifyArtifacts bool) error {
+	if err := validateSafeFileName("manifest name", manifestName); err != nil {
+		return err
+	}
+	lk, err := LockPublish(root)
+	if err != nil {
+		return err
+	}
+	defer lk.Unlock()
+
+	if err := m.Validate(); err != nil {
+		return err
+	}
+	if verifyArtifacts {
+		if err := VerifyArtifactsExist(root, m); err != nil {
+			return fmt.Errorf("publish generation %d artifacts invalid: %w", m.Generation, err)
+		}
 	}
 	manifestPath := filepath.Join(root, "manifests", manifestName)
 	if err := WriteManifestAtomically(manifestPath, m); err != nil {
 		return err
 	}
-	return PublishCurrent(root, manifestName)
+	return publishCurrentLocked(root, manifestName)
 }
 
-// WriteDocIDsSidecar writes a deterministic DocID sidecar and returns file name and checksum.
+// PublishManifest creates immutable manifests/<manifestName> and atomically
+// updates CURRENT under PUBLISH.lock. Reusing a manifest name is rejected.
+func PublishManifest(root, manifestName string, m Manifest) error {
+	return publishManifest(root, manifestName, m, false)
+}
+
+// PublishVerifiedManifest validates m, verifies all referenced full/delta
+// artifacts exist under PUBLISH.lock (preventing a concurrent CollectGarbage
+// race), creates immutable manifests/<manifestName>, and switches CURRENT.
+func PublishVerifiedManifest(root, manifestName string, m Manifest) error {
+	return publishManifest(root, manifestName, m, true)
+}
+
+// Rollback atomically switches CURRENT back to a previously published, still
+// complete generation manifest under PUBLISH.lock.
+func Rollback(root string, generation uint64) (Manifest, error) {
+	if root == "" {
+		return Manifest{}, fmt.Errorf("index root is required")
+	}
+	if generation == 0 {
+		return Manifest{}, fmt.Errorf("generation is required")
+	}
+	lk, err := LockPublish(root)
+	if err != nil {
+		return Manifest{}, err
+	}
+	defer lk.Unlock()
+
+	name := ManifestFileName(generation)
+	manifestPath := filepath.Join(root, "manifests", name)
+	data, err := os.ReadFile(manifestPath)
+	if err != nil {
+		return Manifest{}, fmt.Errorf("read manifest %s: %w", name, err)
+	}
+	var m Manifest
+	if err := json.Unmarshal(data, &m); err != nil {
+		return Manifest{}, fmt.Errorf("parse manifest %s: %w", name, err)
+	}
+	if err := m.Validate(); err != nil {
+		return Manifest{}, fmt.Errorf("validate manifest %s: %w", name, err)
+	}
+	if m.Generation != generation {
+		return Manifest{}, fmt.Errorf("manifest %s generation mismatch: got %d, want %d", name, m.Generation, generation)
+	}
+	if err := VerifyArtifactsExist(root, m); err != nil {
+		return Manifest{}, fmt.Errorf("rollback manifest %s artifacts invalid: %w", name, err)
+	}
+	if err := publishCurrentLocked(root, name); err != nil {
+		return Manifest{}, err
+	}
+	return m, nil
+}
+
+// WriteDocIDsSidecar validates, sorts, deduplicates, and atomically writes a DocID sidecar.
 func WriteDocIDsSidecar(dir, name string, ids []core.DocID) (string, string, error) {
-	if name == "" {
-		return "", "", fmt.Errorf("sidecar name is required")
+	if err := validateSafeFileName("sidecar name", name); err != nil {
+		return "", "", err
 	}
-	if filepath.IsAbs(name) || filepath.Dir(name) != "." {
-		return "", "", fmt.Errorf("sidecar name must be a file name, got %q", name)
+	idsCopy := make([]core.DocID, len(ids))
+	for i, id := range ids {
+		if !core.ValidDocID(id) {
+			return "", "", fmt.Errorf("invalid doc id %d in sidecar", id)
+		}
+		idsCopy[i] = id
 	}
-	idsCopy := append([]core.DocID(nil), ids...)
 	sort.Slice(idsCopy, func(i, j int) bool { return idsCopy[i] < idsCopy[j] })
-	data := EncodeDocIDs(idsCopy)
+	deduped := idsCopy[:0]
+	for _, id := range idsCopy {
+		if len(deduped) == 0 || deduped[len(deduped)-1] != id {
+			deduped = append(deduped, id)
+		}
+	}
+	data := EncodeDocIDs(deduped)
 	checksum := SHA256Checksum(data)
 	return name, checksum, AtomicWriteFile(filepath.Join(dir, name), data, 0o644)
 }
@@ -150,7 +245,6 @@ func syncDirBestEffort(dir string) error {
 		return nil
 	}
 	defer d.Close()
-	// Avoid surfacing transient platform-specific directory fsync errors.
 	_ = d.Sync()
 	return nil
 }

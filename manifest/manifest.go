@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -221,11 +222,83 @@ func validateSafeRelPath(owner, p string) error {
 	return nil
 }
 
+// ManifestFileName returns the canonical immutable manifest filename for a generation.
+func ManifestFileName(generation uint64) string {
+	return fmt.Sprintf("manifest-%06d.json", generation)
+}
+
+// ResolveManifestRef resolves a CURRENT target ("manifest-000001.json" or
+// "manifests/manifest-000001.json") to its safe filename and full path under
+// <root>/manifests, rejecting absolute paths and traversal attempts.
+func ResolveManifestRef(root, ref string) (name, fullPath string, err error) {
+	if root == "" {
+		return "", "", fmt.Errorf("index root is required")
+	}
+	trimmed := strings.TrimSpace(ref)
+	if trimmed == "" {
+		return "", "", fmt.Errorf("manifest ref is empty")
+	}
+	slashed := filepath.ToSlash(trimmed)
+	name = strings.TrimPrefix(slashed, "manifests/")
+	if err := validateSafeFileName("manifest ref", name); err != nil {
+		return "", "", err
+	}
+	return name, filepath.Join(root, "manifests", name), nil
+}
+
+// VerifyArtifactsExist checks that all full/delta directories, segment files,
+// and declared sidecar files referenced by m exist on disk under root.
+func VerifyArtifactsExist(root string, m Manifest) error {
+	if root == "" {
+		return fmt.Errorf("index root is required")
+	}
+	fullDir := filepath.Join(root, m.Full.Path)
+	info, err := os.Stat(fullDir)
+	if err != nil {
+		return fmt.Errorf("full path %s: %w", m.Full.Path, err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("full path %s is not a directory", m.Full.Path)
+	}
+	for i, seg := range m.Full.Segments {
+		if _, err := os.Stat(filepath.Join(fullDir, seg.File)); err != nil {
+			return fmt.Errorf("full segment[%d] %s: %w", i, seg.File, err)
+		}
+	}
+	for di, d := range m.Deltas {
+		deltaDir := filepath.Join(root, d.Path)
+		dinfo, err := os.Stat(deltaDir)
+		if err != nil {
+			return fmt.Errorf("delta[%d] path %s: %w", di, d.Path, err)
+		}
+		if !dinfo.IsDir() {
+			return fmt.Errorf("delta[%d] path %s is not a directory", di, d.Path)
+		}
+		for si, seg := range d.Segments {
+			if _, err := os.Stat(filepath.Join(deltaDir, seg.File)); err != nil {
+				return fmt.Errorf("delta[%d] segment[%d] %s: %w", di, si, seg.File, err)
+			}
+		}
+		if d.ChangedDocsFile != "" {
+			if _, err := os.Stat(filepath.Join(deltaDir, d.ChangedDocsFile)); err != nil {
+				return fmt.Errorf("delta[%d] changed_docs %s: %w", di, d.ChangedDocsFile, err)
+			}
+		}
+		if d.DeletedDocsFile != "" {
+			if _, err := os.Stat(filepath.Join(deltaDir, d.DeletedDocsFile)); err != nil {
+				return fmt.Errorf("delta[%d] deleted_docs %s: %w", di, d.DeletedDocsFile, err)
+			}
+		}
+	}
+	return nil
+}
+
 func validateSafeFileName(owner, name string) error {
 	if name == "" {
 		return fmt.Errorf("%s is required", owner)
 	}
-	if filepath.IsAbs(name) || filepath.Dir(name) != "." || strings.Contains(name, "..") {
+	if name == "." || name == ".." || filepath.IsAbs(name) || filepath.Dir(name) != "." ||
+		strings.Contains(name, "..") || strings.ContainsAny(name, "/\\") {
 		return fmt.Errorf("%s must be a safe file name, got %q", owner, name)
 	}
 	return nil

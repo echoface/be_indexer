@@ -36,8 +36,8 @@ func TestEncodePostingList_ThresholdAndAlignment(t *testing.T) {
 			t.Fatalf("n=%d: flags=%d, want %d", n, flags, wantFlags)
 		}
 		ref := PostingRef{Offset: 0, Count: uint32(n)}
-		if err := validatePostingRef(raw, ref); err != nil {
-			t.Fatalf("n=%d: validatePostingRef failed: %v", n, err)
+		if err := ValidatePostingRef(raw, ref); err != nil {
+			t.Fatalf("n=%d: ValidatePostingRef failed: %v", n, err)
 		}
 		pl, err := NewPostingListAt(raw, ref)
 		if err != nil {
@@ -417,16 +417,16 @@ func TestBlock128_ValidationRejectsCorruption(t *testing.T) {
 	}
 
 	mutations := map[string]func([]byte){
-		"invalid_flags":       func(b []byte) { binary.LittleEndian.PutUint32(b[4:8], 2) },
-		"count_below_min":     func(b []byte) { binary.LittleEndian.PutUint32(b[0:4], 127) },
-		"wrong_block_count":   func(b []byte) { binary.LittleEndian.PutUint32(b[12:16], 4) },
-		"truncated_payload":   func(b []byte) { binary.LittleEndian.PutUint32(b[8:12], uint32(len(b)+100)) },
-		"nonzero_skip_pad":    func(b []byte) { binary.LittleEndian.PutUint32(b[16+3*8+3*4:], 1) },
-		"non_mono_blockMax":   func(b []byte) { binary.LittleEndian.PutUint64(b[16+8:16+16], 0) },
-		"nonzero_blockOff0":   func(b []byte) { binary.LittleEndian.PutUint32(b[16+3*8:16+3*8+4], 1) },
-		"unknown_block_mode":  func(b []byte) { b[16+3*8+3*4+4] = 9 },
-		"mode0_bw_too_large":  func(b []byte) { b[16+3*8+3*4+4+1] = 45 },
-		"tail_n1_nonzero_bw":  func(b []byte) {
+		"invalid_flags":      func(b []byte) { binary.LittleEndian.PutUint32(b[4:8], 2) },
+		"count_below_min":    func(b []byte) { binary.LittleEndian.PutUint32(b[0:4], 127) },
+		"wrong_block_count":  func(b []byte) { binary.LittleEndian.PutUint32(b[12:16], 4) },
+		"truncated_payload":  func(b []byte) { binary.LittleEndian.PutUint32(b[8:12], uint32(len(b)+100)) },
+		"nonzero_skip_pad":   func(b []byte) { binary.LittleEndian.PutUint32(b[16+3*8+3*4:], 1) },
+		"non_mono_blockMax":  func(b []byte) { binary.LittleEndian.PutUint64(b[16+8:16+16], 0) },
+		"nonzero_blockOff0":  func(b []byte) { binary.LittleEndian.PutUint32(b[16+3*8:16+3*8+4], 1) },
+		"unknown_block_mode": func(b []byte) { b[16+3*8+3*4+4] = 9 },
+		"mode0_bw_too_large": func(b []byte) { b[16+3*8+3*4+4+1] = 45 },
+		"tail_n1_nonzero_bw": func(b []byte) {
 			off2 := binary.LittleEndian.Uint32(b[16+3*8+2*4:])
 			b[16+3*8+3*4+4+int(off2)+1] = 1
 		},
@@ -440,7 +440,7 @@ func TestBlock128_ValidationRejectsCorruption(t *testing.T) {
 			corrupt := append([]byte(nil), good...)
 			mutate(corrupt)
 			refCount := binary.LittleEndian.Uint32(corrupt[0:4])
-			if err := validatePostingRef(corrupt, PostingRef{Offset: 0, Count: refCount}); err == nil {
+			if err := ValidatePostingRef(corrupt, PostingRef{Offset: 0, Count: refCount}); err == nil {
 				t.Fatalf("expected validation error for %s", name)
 			}
 			_ = count
@@ -449,7 +449,7 @@ func TestBlock128_ValidationRejectsCorruption(t *testing.T) {
 
 	// Truncated slices rejected.
 	for _, trunc := range []int{0, 4, 8, 12, 16, 40, len(good) - 10} {
-		if err := validatePostingRef(good[:trunc], PostingRef{Offset: 0, Count: count}); err == nil {
+		if err := ValidatePostingRef(good[:trunc], PostingRef{Offset: 0, Count: count}); err == nil {
 			t.Fatalf("expected error for truncated len=%d", trunc)
 		}
 	}
@@ -587,7 +587,7 @@ func FuzzBlock128Posting(f *testing.F) {
 		// Exercise full validated path.
 		if len(data) >= postingHeaderSize {
 			cnt := binary.LittleEndian.Uint32(data[0:4])
-			if err := validatePostingRef(data, PostingRef{Offset: 0, Count: cnt}); err == nil {
+			if err := ValidatePostingRef(data, PostingRef{Offset: 0, Count: cnt}); err == nil {
 				it, err := NewPostingCursorAt(data, PostingRef{Offset: 0, Count: cnt})
 				if err != nil {
 					t.Fatalf("validated ref failed NewPostingCursorAt: %v", err)

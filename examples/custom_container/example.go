@@ -1,18 +1,18 @@
-// Package example is a minimal, end-to-end template showing how library
-// users plug a custom index container + predicate encoder into be_indexer
-// WITHOUT touching engine/segment/builder code:
+// Package custom_container is a minimal, end-to-end template showing how
+// library users plug a custom index container + predicate encoder into
+// be_indexer WITHOUT touching engine/segment/builder code:
 //
 //  1. Implement parser.PredicateEncoder: translate business predicates into
 //     EncodedRecord (build) and EncodedQuery (query).
 //  2. Implement segment.IndexBuilder/IndexReader: serialize the
 //     per-field term→PostingRef table into a byte block and answer queries
 //     against it with zero-copy posting cursors.
-//  3. Register both in init() under the same name; users select it via
-//     FieldOption{IndexType: IndexName}.
+//  3. Register both in init() under the same name (along with Match for
+//     ExplainDocument); users select it via FieldOption{IndexType: IndexName}.
 //
 // Data flow:
 //
-//	Build:  BuildSegmentFromDocs → EncodeConstraint → sink.AddRecord(field, record, entries)
+//	Build:  BuildSegment → EncodeConstraint → sink.AddRecord(field, record, entries)
 //	        → segment writer → IndexBuilder.AddRecord(record, entries) → block bytes
 //	Query:  EncodeAssignment → engine initCursors
 //	        → ResolvedField.MatchQuery(Value)
@@ -22,7 +22,7 @@
 // every stored term that prefixes it (e.g. stored "/api" matches query
 // "/api/v1/users"). Copy this package as a starting point for real
 // containers (interval trees, tries, bloom-gated dictionaries, ...).
-package example
+package custom_container
 
 import (
 	"encoding/binary"
@@ -33,11 +33,35 @@ import (
 	"github.com/echoface/be_indexer/core"
 	"github.com/echoface/be_indexer/parser"
 	"github.com/echoface/be_indexer/segment"
-	"github.com/echoface/be_indexer/util"
 )
 
 // IndexName selects this index/encoder pair in FieldOption.IndexType.
 const IndexName = "example_prefix"
+
+func distinctStrings(vs []string) []string {
+	if len(vs) <= 1 {
+		if len(vs) == 1 {
+			return vs[:1:1]
+		}
+		return vs
+	}
+	if len(vs) == 2 {
+		if vs[0] == vs[1] {
+			return vs[:1:1]
+		}
+		return vs[:2:2]
+	}
+	seen := make(map[string]struct{}, len(vs))
+	res := make([]string, 0, len(vs))
+	for _, v := range vs {
+		if _, ok := seen[v]; ok {
+			continue
+		}
+		seen[v] = struct{}{}
+		res = append(res, v)
+	}
+	return res
+}
 
 // --- encoder (build/query translation boundary) ---
 
@@ -60,12 +84,12 @@ func (Encoder) EncodeConstraint(expr *core.Constraint) ([]parser.EncodedRecord, 
 	if err != nil {
 		return nil, err
 	}
-	patterns = util.DistinctString(patterns)
+	patterns = distinctStrings(patterns)
 	sort.Strings(patterns)
 	out := make([]parser.EncodedRecord, 0, len(patterns))
 	for _, p := range patterns {
 		if p == "" {
-			return nil, fmt.Errorf("example: empty prefix pattern")
+			return nil, fmt.Errorf("%w: example: empty prefix pattern", core.ErrEmptyConstraint)
 		}
 		if len(p) > 255 {
 			return nil, fmt.Errorf("example: pattern longer than 255 bytes")
@@ -165,12 +189,33 @@ type PrefixIndex struct {
 	entries []termRef
 }
 
+var (
+	_ segment.IndexReader           = (*PrefixIndex)(nil)
+	_ segment.IndexValidator        = (*PrefixIndex)(nil)
+	_ parser.ExplainDetailFormatter = Encoder{}
+)
+
+// Validate verifies every PostingRef stored in the serialized prefix index block
+// against ctx.PostingBlock when opening a segment.
+func (r *PrefixIndex) Validate(ctx segment.BlockContext) error {
+	for _, e := range r.entries {
+		if err := segment.ValidatePostingRef(ctx.PostingBlock, e.ref); err != nil {
+			return fmt.Errorf("example: prefix %q ref: %w", e.term, err)
+		}
+	}
+	return nil
+}
+
 // NewPrefixReader decodes the block produced by PrefixBuilder.Build.
 func NewPrefixReader(b []byte) (segment.IndexReader, error) {
 	if len(b) < 4 {
 		return nil, fmt.Errorf("example: truncated header")
 	}
 	count := binary.LittleEndian.Uint32(b[0:4])
+	// Each entry encodes at least 1(len) + 0(term) + 8(offset) + 4(count) = 13 bytes.
+	if uint64(count)*13 > uint64(len(b)-4) {
+		return nil, fmt.Errorf("example: invalid entry count %d for block size %d", count, len(b))
+	}
 	r := &PrefixIndex{entries: make([]termRef, 0, count)}
 	off := 4
 	for i := uint32(0); i < count; i++ {
@@ -190,6 +235,9 @@ func NewPrefixReader(b []byte) (segment.IndexReader, error) {
 		}
 		off += 12
 		r.entries = append(r.entries, termRef{term: term, ref: ref})
+	}
+	if off != len(b) {
+		return nil, fmt.Errorf("example: trailing bytes (%d of %d)", off, len(b))
 	}
 	return r, nil
 }
@@ -213,6 +261,34 @@ func (r *PrefixIndex) MatchQuery(ctx *segment.BlockContext, _ core.FieldName, qu
 	return nil
 }
 
+func prefixRecordMatcher(record any, query core.QueryKey) (bool, string, error) {
+	if query.Kind != core.QueryKeyString {
+		return false, "", fmt.Errorf("example: query must be string, got %T", query.Value())
+	}
+	var prefix string
+	switch r := record.(type) {
+	case string:
+		prefix = r
+	case []byte:
+		prefix = string(r)
+	default:
+		return false, "", fmt.Errorf("example: expected string or []byte record, got %T", record)
+	}
+	if strings.HasPrefix(query.Str, prefix) {
+		return true, fmt.Sprintf("prefix %q matched %q", prefix, query.Str), nil
+	}
+	return false, "", nil
+}
+
+// FormatExplainDetail preserves Match details on hit and provides a readable
+// summary when no prefix matched.
+func (Encoder) FormatExplainDetail(_ *core.Constraint, _ any, records []parser.EncodedRecord, queries []parser.EncodedQuery, matchedDetails []string) string {
+	if len(matchedDetails) > 0 {
+		return ""
+	}
+	return fmt.Sprintf("no prefix match (stored_prefixes=%d, query_keys=%d)", len(records), len(queries))
+}
+
 func init() {
 	parser.RegisterPredicateEncoder(IndexName, func(core.FieldName, core.FieldOption) (parser.PredicateEncoder, error) {
 		return Encoder{}, nil
@@ -220,5 +296,6 @@ func init() {
 	segment.RegisterIndex(IndexName, segment.IndexDef{
 		Reader:  func(b []byte) (segment.IndexReader, error) { return NewPrefixReader(b) },
 		Builder: func(env segment.BuilderEnv) segment.IndexBuilder { return NewPrefixBuilder(env) },
+		Match:   prefixRecordMatcher,
 	})
 }

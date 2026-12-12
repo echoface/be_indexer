@@ -1,24 +1,17 @@
 // Command push_builder demonstrates the push-model directory builders
-// (FullIndexBuilder / DeltaIndexBuilder) end to end:
+// (FullIndexBuilder / DeltaIndexBuilder) end to end via the root be_indexer API:
 //
 //  1. Read a "full snapshot" data file and push each line as a Document into a
 //     FullIndexBuilder, committing a full index generation directory.
 //  2. Read a "delta" data file and push each line as a Mutation into a
 //     DeltaIndexBuilder, committing a delta index generation directory.
-//  3. Publish a snapshot manifest referencing full + delta.
-//  4. Load the snapshot with loader.OpenIndex and strictly verify retrieval
-//     results against the expected post-merge state.
-//
-// The data files use a tiny line format so the example is self-contained:
-//
-//	full.txt   : "<docID> <city> <age>"                 -> upsert-like full doc
-//	delta.txt  : "<op> <docID> <version> [city age]"     op = upsert|delete
+//  3. Atomically Publish a snapshot generation referencing full + delta.
+//  4. Load via NewIndexHolder, inspect Manifest().Stats(), and strictly verify
+//     retrieval results against the expected post-merge state.
 //
 // Run:
 //
 //	go run ./examples/push_builder
-//
-// It writes the index under a temp dir and prints the verification summary.
 package main
 
 import (
@@ -30,31 +23,26 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/echoface/be_indexer/builder"
-	"github.com/echoface/be_indexer/core"
-	"github.com/echoface/be_indexer/loader"
+	be "github.com/echoface/be_indexer"
 	"github.com/echoface/be_indexer/manifest"
 )
 
-// fields defines the index schema: two exact-match numeric fields.
-func fields() core.Schema {
-	return core.Schema{
+func fields() be.Schema {
+	return be.Schema{
 		"city": {Encoder: "number"},
 		"age":  {Encoder: "number"},
 	}
 }
 
-// fullRecord is one line of the full snapshot file.
 type fullRecord struct {
-	docID core.DocID
+	docID be.DocID
 	city  int
 	age   int
 }
 
-// deltaRecord is one line of the delta file.
 type deltaRecord struct {
 	op      string // upsert | delete
-	docID   core.DocID
+	docID   be.DocID
 	version uint64
 	city    int
 	age     int
@@ -65,6 +53,7 @@ func main() {
 	if err != nil {
 		fail("mkdir temp: %v", err)
 	}
+	defer os.RemoveAll(root)
 	fmt.Printf("index root: %s\n", root)
 
 	dataDir := filepath.Join(root, "data")
@@ -75,56 +64,49 @@ func main() {
 	deltaPath := filepath.Join(dataDir, "delta.txt")
 	writeSampleData(fullPath, deltaPath)
 
-	// ---- 1. Build the full index by pushing documents one at a time. ----
 	fullDesc := buildFullIndex(root, fullPath)
 	fmt.Printf("full built: gen=%d segments=%d\n", fullDesc.Generation, len(fullDesc.Segments))
 
-	// ---- 2. Build the delta index by pushing mutations one at a time. ----
 	deltaDesc := buildDeltaIndex(root, deltaPath)
 	fmt.Printf("delta built: gen=%d changed=%d deleted=%d\n",
 		deltaDesc.Generation, deltaDesc.ChangedDocCount, deltaDesc.DeletedDocCount)
 
-	// ---- 3. Publish a snapshot manifest (serving-side helper). ----
-	m, err := builder.NewSnapshotManifest(builder.SnapshotManifestRequest{
+	m, err := be.Publish(root, be.PublishRequest{
 		IndexName:  "push-builder-example",
 		Generation: deltaDesc.Generation,
 		Fields:     fields(),
 		Full:       fullDesc,
-		Deltas:     []manifest.DeltaIndexDescriptor{deltaDesc},
+		Deltas:     []be.DeltaIndexDescriptor{deltaDesc},
 	})
 	if err != nil {
-		fail("NewSnapshotManifest: %v", err)
+		fail("Publish: %v", err)
 	}
-	if err := manifest.PublishManifest(root, "manifest-000002.json", m); err != nil {
-		fail("PublishManifest: %v", err)
-	}
+	stats := m.Stats()
+	fmt.Printf("published gen=%d fullDocs=%d deltaDocs=%d changed=%d deleted=%d\n",
+		stats.Generation, stats.FullDocCount, stats.DeltaDocCount, stats.ChangedDocCount, stats.DeletedDocCount)
 
-	// ---- 4. Load and strictly verify. ----
 	verify(root)
 
 	fmt.Println("OK: all retrieval assertions passed")
 }
 
-func buildFullIndex(root, fullPath string) manifest.FullIndexDescriptor {
-	b, err := builder.NewFullIndexBuilder(builder.FullIndexBuildOption{
+func buildFullIndex(root, fullPath string) be.FullIndexDescriptor {
+	b, err := be.NewFullIndexBuilder(be.FullIndexBuildOptions{
 		Root:              root,
 		Generation:        1,
 		SnapshotWatermark: 100,
 		Fields:            fields(),
-		// Force multiple internal segments to exercise segment rolling.
-		Options:  builder.BuildDirectoryOptions{MaxDocsPerSegment: 2},
-		FailMode: builder.FailFast,
+		Options:           be.BuildDirectoryOptions{MaxDocsPerSegment: 2},
+		FailMode:          be.FailFast,
 	})
 	if err != nil {
 		fail("NewFullIndexBuilder: %v", err)
 	}
-	// defer Close() is always safe: it aborts+cleans tmp before a successful
-	// Build, and is a no-op afterwards.
 	defer b.Close()
 
 	for _, rec := range readFullFile(fullPath) {
-		doc := core.NewDocument(rec.docID).AddConjunction(
-			core.NewConjunction().In("city", rec.city).In("age", rec.age),
+		doc := be.NewDocument(rec.docID).AddConjunction(
+			be.NewConjunction().In("city", rec.city).In("age", rec.age),
 		)
 		if err := b.AddDocument(doc); err != nil {
 			fail("AddDocument(%d): %v", rec.docID, err)
@@ -135,7 +117,6 @@ func buildFullIndex(root, fullPath string) manifest.FullIndexDescriptor {
 	if err != nil {
 		fail("full Build: %v", err)
 	}
-	// Descriptor is self-describing & verifiable: check each segment checksum.
 	for _, seg := range desc.Segments {
 		size, checksum, err := manifest.SHA256File(filepath.Join(root, desc.Path, seg.File))
 		if err != nil {
@@ -148,16 +129,16 @@ func buildFullIndex(root, fullPath string) manifest.FullIndexDescriptor {
 	return desc
 }
 
-func buildDeltaIndex(root, deltaPath string) manifest.DeltaIndexDescriptor {
-	b, err := builder.NewDeltaIndexBuilder(builder.DeltaIndexBuildOption{
+func buildDeltaIndex(root, deltaPath string) be.DeltaIndexDescriptor {
+	b, err := be.NewDeltaIndexBuilder(be.DeltaIndexBuildOptions{
 		Root:                   root,
 		Generation:             2,
 		FromWatermarkExclusive: 100,
 		ToWatermarkInclusive:   110,
 		Fields:                 fields(),
-		Options:                builder.BuildDirectoryOptions{},
-		FailMode:               builder.FailFast,
-		// MaxMutations: 0 => unlimited (default).
+		Options:                be.BuildDirectoryOptions{},
+		FailMode:               be.FailFast,
+		// MaxChangedDocs: 0 => unlimited (default).
 	})
 	if err != nil {
 		fail("NewDeltaIndexBuilder: %v", err)
@@ -165,15 +146,15 @@ func buildDeltaIndex(root, deltaPath string) manifest.DeltaIndexDescriptor {
 	defer b.Close()
 
 	for _, rec := range readDeltaFile(deltaPath) {
-		var m builder.Mutation
+		var m be.Mutation
 		switch rec.op {
 		case "upsert":
-			doc := core.NewDocument(rec.docID).AddConjunction(
-				core.NewConjunction().In("city", rec.city).In("age", rec.age),
+			doc := be.NewDocument(rec.docID).AddConjunction(
+				be.NewConjunction().In("city", rec.city).In("age", rec.age),
 			)
-			m = builder.Mutation{DocID: rec.docID, Version: rec.version, Op: builder.MutationUpsert, Document: doc}
+			m = be.Mutation{DocID: rec.docID, Version: rec.version, Op: be.MutationUpsert, Document: doc}
 		case "delete":
-			m = builder.Mutation{DocID: rec.docID, Version: rec.version, Op: builder.MutationDelete}
+			m = be.Mutation{DocID: rec.docID, Version: rec.version, Op: be.MutationDelete}
 		default:
 			fail("unknown delta op %q", rec.op)
 		}
@@ -189,60 +170,32 @@ func buildDeltaIndex(root, deltaPath string) manifest.DeltaIndexDescriptor {
 	return desc
 }
 
-// verify loads the published snapshot and asserts the merged (full+delta) state.
-//
-// Each document is a conjunction of TWO include predicates (city AND age), i.e.
-// K=2, so a query must supply BOTH fields to match — this is the library's
-// K-Groups AND semantics.
-//
-// Full snapshot:
-//
-//	doc 1: city=1 age=20
-//	doc 2: city=1 age=30
-//	doc 3: city=2 age=20
-//	doc 4: city=3 age=40
-//
-// Delta:
-//
-//	upsert doc 2 -> city=2 age=30   (moves doc 2 from city 1 to city 2)
-//	delete doc 4                     (removes doc 4)
-//	delete then re-upsert doc 5 -> city=1 age=25 (highest version wins: upsert)
-//
-// Expected merged state (city, age):
-//
-//	doc 1: (1, 20)   unchanged
-//	doc 2: (2, 30)   moved by delta
-//	doc 3: (2, 20)   unchanged
-//	doc 5: (1, 25)   re-created by delta (upsert v2 beats delete v1)
-//	doc 4: deleted
 func verify(root string) {
-	ce, err := loader.OpenIndex(root, fields(), loader.Options{})
+	holder, err := be.NewIndexHolder(root, fields(), be.LoaderOptions{SegmentLoad: be.SegmentLoadMmapVerify})
 	if err != nil {
-		fail("OpenIndex: %v", err)
+		fail("NewIndexHolder: %v", err)
 	}
-	defer ce.Close()
+	defer holder.Close()
 
-	// Full-only, unchanged docs.
-	assertQuery(ce, core.Assignments{"city": 1, "age": 20}, 1) // doc 1
-	assertQuery(ce, core.Assignments{"city": 2, "age": 20}, 3) // doc 3
-	// Delta upsert moved doc 2 to (2,30); its old (1,30) must no longer match.
-	assertQuery(ce, core.Assignments{"city": 2, "age": 30}, 2)
-	assertQuery(ce, core.Assignments{"city": 1, "age": 30}) // superseded, empty
-	// Delta delete removed doc 4.
-	assertQuery(ce, core.Assignments{"city": 3, "age": 40})
-	// Delete-then-upsert: highest version (upsert) wins, doc 5 present at (1,25).
-	assertQuery(ce, core.Assignments{"city": 1, "age": 25}, 5)
+	if holder.Generation() != 2 {
+		fail("unexpected holder generation: %d", holder.Generation())
+	}
+
+	assertQuery(holder, be.Assignments{"city": 1, "age": 20}, 1)
+	assertQuery(holder, be.Assignments{"city": 2, "age": 20}, 3)
+	assertQuery(holder, be.Assignments{"city": 2, "age": 30}, 2)
+	assertQuery(holder, be.Assignments{"city": 1, "age": 30})
+	assertQuery(holder, be.Assignments{"city": 3, "age": 40})
+	assertQuery(holder, be.Assignments{"city": 1, "age": 25}, 5)
 }
 
-func assertQuery(ce interface {
-	Retrieve(core.Assignments, ...core.QueryOption) (*core.BitmapDocSet, error)
-}, q core.Assignments, want ...core.DocID) {
-	b, err := ce.Retrieve(q)
+func assertQuery(holder *be.IndexHolder, q be.Assignments, want ...be.DocID) {
+	b, err := holder.Retrieve(q)
 	if err != nil {
 		fail("Retrieve %v: %v", q, err)
 	}
-	var got core.DocIDList
-	b.ForEach(func(id core.DocID) { got = append(got, id) })
+	var got be.DocIDList
+	b.ForEach(func(id be.DocID) { got = append(got, id) })
 	sort.Slice(got, func(i, j int) bool { return got[i] < got[j] })
 	sort.Slice(want, func(i, j int) bool { return want[i] < want[j] })
 	if len(got) != len(want) {
@@ -256,10 +209,6 @@ func assertQuery(ce interface {
 	fmt.Printf("  query %v -> %v\n", q, got)
 }
 
-// --------------------------------------------------------------------------------
-// Sample data + tiny line-format parsers.
-// --------------------------------------------------------------------------------
-
 func writeSampleData(fullPath, deltaPath string) {
 	full := strings.Join([]string{
 		"1 1 20",
@@ -271,12 +220,11 @@ func writeSampleData(fullPath, deltaPath string) {
 		fail("write full data: %v", err)
 	}
 
-	// op docID version [city age]
 	delta := strings.Join([]string{
-		"upsert 2 1 2 30", // move doc 2 to city 2
-		"delete 4 1",      // remove doc 4
-		"delete 5 1",      // doc 5 delete (older version)
-		"upsert 5 2 1 25", // doc 5 re-upsert (newer version wins)
+		"upsert 2 1 2 30",
+		"delete 4 1",
+		"delete 5 1",
+		"upsert 5 2 1 25",
 	}, "\n") + "\n"
 	if err := os.WriteFile(deltaPath, []byte(delta), 0o644); err != nil {
 		fail("write delta data: %v", err)
@@ -290,7 +238,7 @@ func readFullFile(path string) []fullRecord {
 			fail("full line needs 3 fields, got %v", f)
 		}
 		out = append(out, fullRecord{
-			docID: core.DocID(atoi(f[0])),
+			docID: be.DocID(atoi(f[0])),
 			city:  atoi(f[1]),
 			age:   atoi(f[2]),
 		})
@@ -306,7 +254,7 @@ func readDeltaFile(path string) []deltaRecord {
 		}
 		rec := deltaRecord{
 			op:      f[0],
-			docID:   core.DocID(atoi(f[1])),
+			docID:   be.DocID(atoi(f[1])),
 			version: uint64(atoi(f[2])),
 		}
 		if rec.op == "upsert" {

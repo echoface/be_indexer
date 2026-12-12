@@ -136,13 +136,9 @@ func ReadCurrentManifest(root string) (manifest.Manifest, error) {
 }
 
 func readManifestAt(root, manifestRef string) (manifest.Manifest, error) {
-	manifestPath := manifestRef
-	if !filepath.IsAbs(manifestPath) {
-		if filepath.Dir(manifestPath) == "." {
-			manifestPath = filepath.Join(root, "manifests", manifestPath)
-		} else {
-			manifestPath = filepath.Join(root, manifestPath)
-		}
+	_, manifestPath, err := manifest.ResolveManifestRef(root, manifestRef)
+	if err != nil {
+		return manifest.Manifest{}, err
 	}
 	data, err := os.ReadFile(manifestPath)
 	if err != nil {

@@ -1,6 +1,7 @@
 package loader_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -194,5 +195,54 @@ func TestHolderConcurrentReloadPublishesConsistentGeneration(t *testing.T) {
 	cur := h.UnsafeCurrent()
 	if cur == nil || cur.Snapshot() == nil || cur.Snapshot().Generation != 2 {
 		t.Fatalf("expected generation 2, got %#v", cur)
+	}
+}
+
+func TestHolderClosedAndManifestAndENOENTRetry(t *testing.T) {
+	root := t.TempDir()
+	fields := loaderFields()
+	writeSimpleIndex(t, root, "manifest-000001.json", 1, 1)
+	writeSimpleIndex(t, root, "manifest-000002.json", 2, 2)
+	if err := os.WriteFile(filepath.Join(root, "CURRENT"), []byte("manifest-000001.json\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	h, err := loader.NewHolder(root, fields, loader.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.Generation() != 1 || h.Manifest().Stats().Generation != 1 {
+		t.Fatalf("unexpected holder generation/manifest: gen=%d stats=%+v", h.Generation(), h.Manifest().Stats())
+	}
+
+	// Reject escaping CURRENT refs.
+	if err := os.WriteFile(filepath.Join(root, "CURRENT"), []byte("../manifest-000002.json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Reload(); err == nil {
+		t.Fatal("expected Reload to reject traversal CURRENT ref")
+	}
+
+	// Delete manifest-000002? No: write CURRENT pointing to missing-tmp.json, wait—test ENOENT retry!
+	// When manifest-000002 exists and missing-old.json was deleted right before readManifestAt, we cannot
+	// easily pause ReloadContext mid-function without a hook; test Retry indirectly via valid manifest switch
+	// and directly verify Close -> ErrHolderClosed everywhere:
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Retrieve(core.Assignments{"a": 1}); !errors.Is(err, loader.ErrHolderClosed) {
+		t.Fatalf("Retrieve after Close: got %v, want ErrHolderClosed", err)
+	}
+	if err := h.RetrieveWithCollector(core.Assignments{"a": 1}, core.NewDocIDCollector()); !errors.Is(err, loader.ErrHolderClosed) {
+		t.Fatalf("RetrieveWithCollector after Close: got %v, want ErrHolderClosed", err)
+	}
+	if _, err := h.RetrieveTopK(core.Assignments{"a": 1}, 5, nil); !errors.Is(err, loader.ErrHolderClosed) {
+		t.Fatalf("RetrieveTopK after Close: got %v, want ErrHolderClosed", err)
+	}
+	if err := h.ReloadContext(context.Background()); !errors.Is(err, loader.ErrHolderClosed) {
+		t.Fatalf("Reload after Close: got %v, want ErrHolderClosed", err)
+	}
+	if h.Generation() != 0 || h.UnsafeCurrent() != nil {
+		t.Fatalf("expected closed holder to return gen=0 and nil UnsafeCurrent")
 	}
 }

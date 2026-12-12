@@ -6,23 +6,24 @@ import (
 	"sort"
 )
 
-// CompetitiveScoreSource augments an immutable score snapshot with certified
+// competitiveScoreSource augments an immutable score snapshot with certified
 // EntryID skips. The same snapshot MUST supply both Score and the bound.
-type CompetitiveScoreSource interface {
+type competitiveScoreSource interface {
 	ScoreSource
 	// No document in [entry, returned target) may outrank threshold under missing.
 	// A conservative implementation may return entry; EndEntryID means none remain.
-	NextCompetitive(entry EntryID, threshold ScoredDoc, missing MissingScoreMode) EntryID
+	nextCompetitive(entry EntryID, threshold ScoredDoc, missing MissingScoreMode) EntryID
 }
 
 const scoreBlockSize = 64
 
-// BlockMaxScoreTable is an index-independent score sidecar. Scores are ordered
+// ScoreTable is an index-independent score sidecar. Scores are ordered
 // by Segment v6 EntryID's order-preserving biased DocID key, with a tree of best
-// (score, signed ID) bounds over 64-document blocks. It works with any
+// (score, signed ID) bounds over 64-document blocks. Dense ranges automatically use
+// O(1) offset lookup while sparse IDs use binary search; it works with any
 // PostingIterator/container and never changes the segment format.
 // Storage is ~16 bytes/scored document plus <1 byte/document for tree bounds.
-type BlockMaxScoreTable struct {
+type ScoreTable struct {
 	keys      []uint64
 	scores    []float64
 	best      []ScoredDoc
@@ -30,11 +31,12 @@ type BlockMaxScoreTable struct {
 	denseKeys bool
 }
 
-// NewBlockMaxScoreTable accepts strictly ascending signed IDs. NaN is absent;
-// positive/negative infinity are valid scores. The producer may supply a subset
-// or superset of indexed documents. MissingScoreZero conservatively disables
-// interval pruning at thresholds <= 0, where unlisted IDs might still win.
-func NewBlockMaxScoreTable(ids []DocID, scores []float64) (*BlockMaxScoreTable, error) {
+// NewScoreTable builds an immutable score table from strictly ascending signed
+// DocIDs. NaN is absent; positive/negative infinity are valid scores. The producer
+// may supply a subset or superset of indexed documents. MissingScoreZero
+// conservatively disables interval pruning at thresholds <= 0, where unlisted IDs
+// might still win.
+func NewScoreTable(ids []DocID, scores []float64) (*ScoreTable, error) {
 	if len(ids) != len(scores) {
 		return nil, fmt.Errorf("score table: ids and scores length mismatch")
 	}
@@ -50,7 +52,7 @@ func NewBlockMaxScoreTable(ids []DocID, scores []float64) (*BlockMaxScoreTable, 
 			return nil, fmt.Errorf("score table: ids must be strictly ascending")
 		}
 	}
-	t := &BlockMaxScoreTable{keys: make([]uint64, 0, present), scores: make([]float64, 0, present)}
+	t := &ScoreTable{keys: make([]uint64, 0, present), scores: make([]float64, 0, present)}
 	// Segment v6 EntryID uses BiasedDocID = uint64(id + MaxDocID), which is
 	// strictly monotonic with ascending signed DocID — no split/reverse needed.
 	for i, id := range ids {
@@ -87,8 +89,8 @@ func NewBlockMaxScoreTable(ids []DocID, scores []float64) (*BlockMaxScoreTable, 
 	return t, nil
 }
 
-func (t *BlockMaxScoreTable) Len() int { return len(t.keys) }
-func (t *BlockMaxScoreTable) Score(id DocID) (float64, bool) {
+func (t *ScoreTable) Len() int { return len(t.keys) }
+func (t *ScoreTable) Score(id DocID) (float64, bool) {
 	if !ValidDocID(id) {
 		return 0, false
 	}
@@ -102,7 +104,7 @@ func (t *BlockMaxScoreTable) Score(id DocID) (float64, bool) {
 
 // Dense snapshots use direct offsets; sparse IDs retain binary search without
 // adding a second document map to the sidecar.
-func (t *BlockMaxScoreTable) lowerBound(key uint64) int {
+func (t *ScoreTable) lowerBound(key uint64) int {
 	if t.denseKeys {
 		if key <= t.keys[0] {
 			return 0
@@ -116,7 +118,7 @@ func (t *BlockMaxScoreTable) lowerBound(key uint64) int {
 	return sort.Search(len(t.keys), func(i int) bool { return t.keys[i] >= key })
 }
 
-func (t *BlockMaxScoreTable) NextCompetitive(entry EntryID, threshold ScoredDoc, missing MissingScoreMode) EntryID {
+func (t *ScoreTable) nextCompetitive(entry EntryID, threshold ScoredDoc, missing MissingScoreMode) EntryID {
 	if entry.IsEnd() {
 		return entry
 	}
@@ -150,7 +152,7 @@ func (t *BlockMaxScoreTable) NextCompetitive(entry EntryID, threshold ScoredDoc,
 	return target
 }
 
-func (t *BlockMaxScoreTable) nextIndex(start int, threshold ScoredDoc) int {
+func (t *ScoreTable) nextIndex(start int, threshold ScoredDoc) int {
 	if start >= len(t.keys) {
 		return -1
 	}
@@ -167,7 +169,7 @@ func (t *BlockMaxScoreTable) nextIndex(start int, threshold ScoredDoc) int {
 	}
 	return t.scanBlock(block*scoreBlockSize, threshold)
 }
-func (t *BlockMaxScoreTable) scanBlock(start int, threshold ScoredDoc) int {
+func (t *ScoreTable) scanBlock(start int, threshold ScoredDoc) int {
 	end := min((start/scoreBlockSize+1)*scoreBlockSize, len(t.keys))
 	for i := start; i < end; i++ {
 		if less(threshold, ScoredDoc{DocID: UnbiasDocID(t.keys[i]), Score: t.scores[i]}) {
@@ -178,7 +180,7 @@ func (t *BlockMaxScoreTable) scanBlock(start int, threshold ScoredDoc) int {
 }
 
 // Search left-to-right with subtree rejection; no query-time scratch allocation.
-func (t *BlockMaxScoreTable) nextBlock(node, lo, hi, start int, threshold ScoredDoc) int {
+func (t *ScoreTable) nextBlock(node, lo, hi, start int, threshold ScoredDoc) int {
 	if hi <= start || !less(threshold, t.best[node]) {
 		return -1
 	}

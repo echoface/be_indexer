@@ -2,6 +2,37 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased] (L1 API Convergence & P0 Correctness Hardening)
+
+### Breaking Changes & Migration Guide
+
+根包 `github.com/echoface/be_indexer`（L1）收敛为面向业务的最小稳定契约，移除冗余构造器、内置策略与不安全调试入口，并分离扩展模板与外部 geo 依赖：
+
+| 移除 / 调整的旧符号或路径 | 迁移目标 |
+|---|---|
+| `api_maintenance.go`（`IndexMaintenance*`、`EvaluateIndexMaintenance*`、`DefaultIndexMaintenancePolicy`） | 库不再内置调度阈值策略；使用 `holder.Manifest().Stats()`（`ManifestStats`）与 `holder.Generation()` 在调用方自定调度 |
+| `NewBlockMaxScoreTable` / `BlockMaxScoreTable` / `DenseScoreTable` / `RoaringScoreTable` / `Competitive*` | 统一使用 `be_indexer.NewScoreTable(ids, scores)`（`ScoreTable`、`ScoreSource`、`TopKCollector`）；竞争剪枝收敛至 `internal/scoreprune`；保留 `Engine.SetScoreSource` / `CompositeEngine.SetScoreSource` / `Holder.SetScoreSource` |
+| `NewSnapshotManifest`、`PublishManifest`、`PublishCurrent`、`WriteDocIDsSidecar`（根包 L1） | 统一使用 `be_indexer.Publish(root, PublishRequest{...})` 与 `be_indexer.Rollback(root, gen)`；底层原语留在 L2 `manifest` / `builder` |
+| `GCGenerations` | 重命名为 `be_indexer.CollectGarbage(root, GCOptions{...})`（内置 `PUBLISH.lock` 与 `.build.lock` 保护，fail-closed） |
+| `LoadSnapshot`、`NewCompositeEngine`（根包 L1） | 业务统一走 `be_indexer.OpenIndex` / `be_indexer.NewIndexHolder`；手动构造接口留在 L2 `loader` / `engine` |
+| `NewPredicate`、`NewPredicateWithConstraint`、`NewConstraint`、`NewIntValues`、`NewInt32Values`、`NewInt64Values`、`NewStrValues` | 直接使用 `Conjunction.Include` / `Exclude` / `In` / `NotIn` / `Between` / `GreaterThan` / `LessThan` 传入原生值或切片 |
+| `DeltaIndexBuildOptions.MaxMutations` / `ErrTooManyMutations` | 重命名为 `MaxChangedDocs` / `ErrTooManyChangedDocs`（按去重后变更 DocID 计数） |
+| `WithStrictQuery()` / `WithExplainStrictQuery(bool)` / 查询默认宽松容错 | **默认改为 fail-fast**：已知字段 `EncodeAssignment` 报错及任何容器 `MatchQuery`/`MatchRecord` 错误直接失败；如需对脏请求字段宽容跳过，改用 `WithSkipInvalidFields()` / `WithExplainSkipInvalidFields(true)`（仅限编码失败字段且会绕过该字段 `Exclude`，容器 `MatchQuery` 报错永不跳过） |
+| `SegmentReader.GetPostingsByTerm` / `IndexQuery` / `MultiPatternSearch` / `GetRangePostings` | 调试裸视图接口不再导出；业务检索统一走 `Engine` / `IndexHolder` 与 `ExplainDocument` |
+| `oracle.EvaluateDocument` / `MatchDocuments` / `EvaluateConjunction` | 迁移至 `internal/oracletest`（仅供测试）；在线诊断使用 `be_indexer.ExplainDocument` |
+| `util` 包 | 迁移至 `internal/util`（非导出内部工具） |
+| `container/example` | 迁移至 `examples/custom_container`（`package custom_container`，并示范 `IndexValidator` + `ExplainDetailFormatter` + `Block128`） |
+| **内置扩展与 `ExplainDocument` 增强** | `container/geo` 保持内置于主模块并扩展多圆/多点查询、`nil` 处理与 `ExplainDetailFormatter`；新增 `parser.ExplainDetailFormatter`、`segment.ValidatePostingRef` 与 [examples/extensions](examples/extensions/main.go) / [docs/guide/extensions.md](docs/guide/extensions.md) |
+
+### Fixed (P0 Correctness, Safety & Lifecycle)
+
+- **P0-1 块名歧义校验与写/读双侧防御**：`MetaBlock.BlockIndex` 改用长度前缀编码 `<len(field)>:<field>/<kind>`，消除 `field="a"` + `a_mph` 等跨字段拼接碰撞；writer 重复关闭报错；`SegmentReader` 打开期校验块 key 与 `Field/Kind` 一致性及 postings/index 块完整性。
+- **P0-2 移除 `SegmentReader` GC Finalizer 引发的 Use-After-Free**：彻底删除 `runtime.SetFinalizer`，改为纯显式 `Close()` 生命周期管理；关闭后操作返回 `ErrReaderClosed` / `ErrEngineClosed` / `ErrHolderClosed`。
+- **P0-3 发布/回滚/GC/热更新竞态修复**：新增跨平台 `internal/filelock`（`.build.lock` 构建租约 + `PUBLISH.lock` 互斥锁）；`CollectGarbage` 对损坏 manifest / 无效 `CURRENT` 改为 fail-closed 中止并保护活跃 `.build.lock` 目录；`Publish` 在 `PUBLISH.lock` 内校验构件；`Holder.Reload` 在 `ENOENT` 窗口自动重读 `CURRENT` 重试一次。
+- **P0-4 大整数解析禁止静默精度丢失**：`NumberTokenizer` 等整数解析移除 `ParseFloat` 宽容回退，严格校验精确十进制字符串（可选 `.0+` 后缀）及无损整数范围（`|float64| <= 2^53-1`、`float32` `<= 2^24-1`），拒绝科学计数法与超限精度截断。
+- **P0-5 `DeltaIndexBuilder` 内存与 `FailSkip` 契约修复**：`AddMutation` 原地按 `DocID` 压缩 `latest` 映射并执行 `MaxChangedDocs` 上限检查；`MutationUpsert` 立即试编码并遵守 `FailMode`（`FailSkip`/`OnSkip` 不污染同批已有合法版本）；同版本突变按到达顺序后到者胜；浅拷贝避免改写调用方 `*Document`。
+- **P0-7 禁止静默空约束与空/非法 AC 模式串**：`BuildSegment`、`DeltaIndexBuilder`、`expr.Compile`、`ExplainDocument` 与 `ACBuilder` 统一拒绝空约束及空/非法 UTF-8 模式串，返回 `ErrEmptyConstraint`。
+
 ## [Unreleased] - 2026-07-05
 
 ### Changed (Compact Index Architecture)

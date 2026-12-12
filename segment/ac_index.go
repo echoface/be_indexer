@@ -3,6 +3,7 @@ package segment
 import (
 	"encoding/binary"
 	"fmt"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/echoface/be_indexer/core"
@@ -169,7 +170,7 @@ func (ac *ACIndex) Validate(ctx BlockContext) error {
 				Offset: binary.LittleEndian.Uint64(ac.outputData[off : off+8]),
 				Count:  binary.LittleEndian.Uint32(ac.outputData[off+8 : off+12]),
 			}
-			if err := validatePostingRef(ctx.PostingBlock, ref); err != nil {
+			if err := ValidatePostingRef(ctx.PostingBlock, ref); err != nil {
 				return err
 			}
 			off += 12
@@ -287,9 +288,33 @@ func (ac *ACIndex) MatchQuery(ctx *BlockContext, field core.FieldName, query cor
 	return nil
 }
 
+func acRecordMatcher(record any, query core.QueryKey) (bool, string, error) {
+	if query.Kind != core.QueryKeyString {
+		return false, "", fmt.Errorf("ac container expects string query, got %T", query.Value())
+	}
+	var pat string
+	switch r := record.(type) {
+	case string:
+		pat = r
+	case []byte:
+		pat = string(r)
+	default:
+		return false, "", fmt.Errorf("ac container expects string or []byte record, got %T", record)
+	}
+	if pat == "" {
+		// ACBuilder.AddPosting ignores empty patterns.
+		return false, "", nil
+	}
+	if strings.Contains(query.Str, pat) {
+		return true, fmt.Sprintf("matched pattern %q", pat), nil
+	}
+	return false, "", nil
+}
+
 func init() {
 	RegisterIndex(core.IndexNameACMatcher, IndexDef{
 		Reader:  func(b []byte) (IndexReader, error) { return NewACReader(b) },
 		Builder: func(env BuilderEnv) IndexBuilder { return NewACBuilder(env) },
+		Match:   acRecordMatcher,
 	})
 }

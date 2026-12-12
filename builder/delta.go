@@ -16,7 +16,7 @@ const (
 )
 
 // Mutation is an input event for delta index construction.
-// Version must be monotonically increasing for the same DocID.
+// For equal Version values (e.g. Version == 0), later arrivals win.
 type Mutation struct {
 	DocID    core.DocID
 	Version  uint64
@@ -52,21 +52,31 @@ func validateMutation(mutation Mutation) error {
 	return nil
 }
 
-// BuildDeltaPlan compacts mutations by DocID and keeps only the highest version.
-// Upserts are emitted as delta documents; deletes are represented only in the
-// changed/deleted sidecars.
+// BuildDeltaPlan compacts mutations by DocID and keeps the highest version
+// (tie-breaking equal versions by arrival order, last-write-wins). Caller-owned
+// *core.Document values are never mutated.
 func BuildDeltaPlan(mutations []Mutation) (*DeltaPlan, error) {
-	latest := make(map[core.DocID]Mutation, len(mutations))
+	capHint := len(mutations)
+	if capHint > 65536 {
+		capHint = 65536
+	}
+	latest := make(map[core.DocID]Mutation, capHint)
 	for _, mutation := range mutations {
 		if err := validateMutation(mutation); err != nil {
 			return nil, err
 		}
 		prev, ok := latest[mutation.DocID]
-		if !ok || mutation.Version > prev.Version || (mutation.Version == prev.Version && mutation.Op == MutationDelete) {
+		if !ok || mutation.Version >= prev.Version {
+			if mutation.Op != MutationUpsert {
+				mutation.Document = nil
+			}
 			latest[mutation.DocID] = mutation
 		}
 	}
+	return buildDeltaPlanFromMap(latest), nil
+}
 
+func buildDeltaPlanFromMap(latest map[core.DocID]Mutation) *DeltaPlan {
 	changed := make([]core.DocID, 0, len(latest))
 	for id := range latest {
 		changed = append(changed, id)
@@ -78,11 +88,12 @@ func BuildDeltaPlan(mutations []Mutation) (*DeltaPlan, error) {
 		mutation := latest[id]
 		switch mutation.Op {
 		case MutationUpsert:
-			mutation.Document.Version = mutation.Version
-			plan.Documents = append(plan.Documents, mutation.Document)
+			docCopy := *mutation.Document
+			docCopy.Version = mutation.Version
+			plan.Documents = append(plan.Documents, &docCopy)
 		case MutationDelete:
 			plan.DeletedDocs = append(plan.DeletedDocs, id)
 		}
 	}
-	return plan, nil
+	return plan
 }

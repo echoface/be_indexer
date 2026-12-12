@@ -5,16 +5,20 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
-	"runtime"
 	"sync"
+	"sync/atomic"
 
 	mmapgo "github.com/blevesearch/mmap-go"
 
 	"github.com/echoface/be_indexer/core"
 )
+
+// ErrReaderClosed is returned when querying a SegmentReader or ResolvedField after Close().
+var ErrReaderClosed = errors.New("segment reader is closed")
 
 // blockLookup holds pre-resolved references for a field (all K values merged).
 type blockLookup struct {
@@ -24,6 +28,7 @@ type blockLookup struct {
 
 // ResolvedField is an immutable, pre-resolved view of one field in a segment.
 type ResolvedField struct {
+	owner *SegmentReader
 	name  core.FieldName
 	block *blockLookup
 }
@@ -31,7 +36,13 @@ type ResolvedField struct {
 // MatchQueryInto dispatches a physical query to this field's registered index
 // using the caller-owned BlockContext (zero per-lookup heap allocation).
 func (f *ResolvedField) MatchQueryInto(ctx *BlockContext, kind string, query core.QueryKey) error {
-	if f == nil || f.block == nil || f.block.readers == nil {
+	if f == nil || f.block == nil {
+		return nil
+	}
+	if f.owner != nil && f.owner.closed.Load() {
+		return ErrReaderClosed
+	}
+	if f.block.readers == nil {
 		return nil
 	}
 	reader, ok := f.block.readers[kind]
@@ -78,6 +89,7 @@ type SegmentReader struct {
 	fields    map[core.FieldName]*ResolvedField
 	wildcards core.Entries
 
+	closed    atomic.Bool
 	closeOnce sync.Once
 	closeErr  error
 	closer    func() error
@@ -173,12 +185,23 @@ func NewSegmentReaderWithOptions(b []byte, opts ReaderOptions) (*SegmentReader, 
 			if name != meta.WildcardsBlock {
 				return nil, fmt.Errorf("duplicate wildcards block %q", name)
 			}
+			if def.Field != "" {
+				return nil, fmt.Errorf("invalid wildcards block identity")
+			}
 			continue
+		}
+		if def.Field == "" || def.Kind == "" {
+			return nil, fmt.Errorf("block %s is missing field or kind identity", name)
+		}
+		wantKey := blockKey(def.Field, def.Kind)
+		if name != wantKey {
+			return nil, fmt.Errorf("block key %q mismatches field/kind identity %q", name, wantKey)
 		}
 		resolved, ok := fields[core.FieldName(def.Field)]
 		if !ok {
 			return nil, fmt.Errorf("block %s references unknown field %q", name, def.Field)
 		}
+		fieldOpt := segSchema[core.FieldName(def.Field)]
 		blk := resolved.block
 
 		blockBytes, err := checkedBlockBytes(b, metaOffset, def)
@@ -197,6 +220,9 @@ func NewSegmentReaderWithOptions(b []byte, opts ReaderOptions) (*SegmentReader, 
 		if indexKind == BlockKindDict {
 			indexKind = core.IndexNameDefault
 		}
+		if indexKind != fieldOpt.IndexType {
+			return nil, fmt.Errorf("block %s has index kind %q, expected %q for field %q", name, indexKind, fieldOpt.IndexType, def.Field)
+		}
 		cr, err := NewIndexReader(indexKind, blockBytes)
 		if err != nil {
 			return nil, fmt.Errorf("failed to load container %q for %s: %w", def.Kind, name, err)
@@ -210,10 +236,23 @@ func NewSegmentReaderWithOptions(b []byte, opts ReaderOptions) (*SegmentReader, 
 		blk.readers[indexKind] = cr
 	}
 
+	reader := &SegmentReader{
+		b:         b,
+		meta:      &meta,
+		schema:    segSchema,
+		fields:    fields,
+		wildcards: wildcards,
+	}
+
 	for _, field := range fields {
+		field.owner = reader
 		blk := field.block
-		for kind, reader := range blk.readers {
-			if validator, ok := reader.(IndexValidator); ok {
+		expectedKind := segSchema[field.name].IndexType
+		if blk.pl != nil && blk.readers[expectedKind] == nil {
+			return nil, fmt.Errorf("field %s has postings block without %s index", field.name, expectedKind)
+		}
+		for kind, cr := range blk.readers {
+			if validator, ok := cr.(IndexValidator); ok {
 				if err := validator.Validate(BlockContext{PostingBlock: blk.pl}); err != nil {
 					return nil, fmt.Errorf("field %s index %s: %w", field.name, kind, err)
 				}
@@ -221,13 +260,7 @@ func NewSegmentReaderWithOptions(b []byte, opts ReaderOptions) (*SegmentReader, 
 		}
 	}
 
-	return &SegmentReader{
-		b:         b,
-		meta:      &meta,
-		schema:    segSchema,
-		fields:    fields,
-		wildcards: wildcards,
-	}, nil
+	return reader, nil
 }
 
 func OpenSegmentFile(path string, opts OpenFileOptions) (*SegmentReader, error) {
@@ -268,7 +301,6 @@ func OpenSegmentFile(path string, opts OpenFileOptions) (*SegmentReader, error) 
 		return nil, err
 	}
 	reader.closer = data.Unmap
-	runtime.SetFinalizer(reader, func(sr *SegmentReader) { _ = sr.Close() })
 	return reader, nil
 }
 
@@ -332,38 +364,11 @@ func (sr *SegmentReader) Schema() core.Schema {
 }
 
 func (sr *SegmentReader) ResolveField(field core.FieldName) (*ResolvedField, bool) {
-	if sr == nil {
+	if sr == nil || sr.closed.Load() {
 		return nil, false
 	}
 	resolved, ok := sr.fields[field]
 	return resolved, ok
-}
-
-func (sr *SegmentReader) GetPostingsByTerm(field core.FieldName, term string) (core.PostingIterator, error) {
-	iters, err := sr.IndexQuery(field, core.IndexNameDefault, core.StringQueryKey(term))
-	if err != nil {
-		return nil, err
-	}
-	if len(iters) == 0 {
-		return nil, nil
-	}
-	return iters[0], nil
-}
-
-func (sr *SegmentReader) IndexQuery(field core.FieldName, kind string, query core.QueryKey) ([]core.PostingIterator, error) {
-	resolved, ok := sr.ResolveField(field)
-	if !ok {
-		return nil, core.ErrUnknownQueryField
-	}
-	return resolved.MatchQuery(kind, query)
-}
-
-func (sr *SegmentReader) MultiPatternSearch(field core.FieldName, text string) ([]core.PostingIterator, error) {
-	return sr.IndexQuery(field, BlockKindAC, core.StringQueryKey(text))
-}
-
-func (sr *SegmentReader) GetRangePostings(field core.FieldName, point int64) ([]core.PostingIterator, error) {
-	return sr.IndexQuery(field, BlockKindRange, core.Int64QueryKey(point))
 }
 
 func (sr *SegmentReader) SchemaHash() string {
@@ -381,7 +386,7 @@ func (sr *SegmentReader) Version() int {
 }
 
 func (sr *SegmentReader) Wildcards() core.Entries {
-	if sr == nil || len(sr.wildcards) == 0 {
+	if sr == nil || sr.closed.Load() || len(sr.wildcards) == 0 {
 		return nil
 	}
 	return sr.wildcards
@@ -394,10 +399,10 @@ func (sr *SegmentReader) Close() error {
 		return nil
 	}
 	sr.closeOnce.Do(func() {
+		sr.closed.Store(true)
 		if sr.closer != nil {
 			closer := sr.closer
 			sr.closer = nil
-			runtime.SetFinalizer(sr, nil)
 			sr.closeErr = closer()
 		}
 	})

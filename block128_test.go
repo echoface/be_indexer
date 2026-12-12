@@ -196,11 +196,16 @@ func TestBlock128_AllFiveContainersAndPerFieldOverrides(t *testing.T) {
 	}
 
 	// Build a score source for Top-K parity check too.
-	scores := make([]float64, len(docs)+2)
+	ids := make([]be_indexer.DocID, len(docs))
+	scores := make([]float64, len(docs))
 	for i := range docs {
-		scores[docs[i].ID] = float64((i*37)%1000) / 10.0
+		ids[i] = docs[i].ID
+		scores[i] = float64((i*37)%1000) / 10.0
 	}
-	table := be_indexer.NewDenseScoreTable(0, scores)
+	table, err := be_indexer.NewScoreTable(ids, scores)
+	if err != nil {
+		t.Fatalf("NewScoreTable: %v", err)
+	}
 	for _, eng := range engines {
 		eng.SetScoreSource(table)
 	}
@@ -320,18 +325,14 @@ func TestBlock128_FullCompressedAndDeltaRawInHolder(t *testing.T) {
 		t.Fatalf("Delta Build: %v", err)
 	}
 
-	m, err := be_indexer.NewSnapshotManifest(be_indexer.SnapshotManifestRequest{
+	if _, err := be_indexer.Publish(root, be_indexer.PublishRequest{
 		IndexName:  "mixed_encoding_idx",
 		Generation: 2,
 		Fields:     schema,
 		Full:       fullDesc,
 		Deltas:     []be_indexer.DeltaIndexDescriptor{deltaDesc},
-	})
-	if err != nil {
-		t.Fatalf("NewSnapshotManifest: %v", err)
-	}
-	if err := be_indexer.PublishManifest(root, "manifest-000002.json", m); err != nil {
-		t.Fatalf("PublishManifest: %v", err)
+	}); err != nil {
+		t.Fatalf("Publish: %v", err)
 	}
 
 	holder, err := be_indexer.NewIndexHolder(root, schema, be_indexer.LoaderOptions{})

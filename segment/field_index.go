@@ -1,12 +1,19 @@
 package segment
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"sync"
 
 	"github.com/echoface/be_indexer/core"
 )
+
+// ErrExplainUnsupported is returned by ExplainDocument when a schema uses an
+// index kind that is registered without an IndexDef.Match explainer. Refusing
+// to guess avoids silently reporting wrong equality results for non-equality
+// custom containers (such as prefix, regex, or spatial indexes).
+var ErrExplainUnsupported = errors.New("index container does not implement explain matcher")
 
 // BlockContext carries the posting block reference and per-query CursorSink so
 // index readers can emit zero-copy, zero-allocation PostingIterators at query time.
@@ -98,10 +105,42 @@ type IndexReaderFactory func(blockBytes []byte) (IndexReader, error)
 // IndexBuilderFactory creates an IndexBuilder with the given environment.
 type IndexBuilderFactory func(env BuilderEnv) IndexBuilder
 
+// RecordMatcher evaluates whether a single build-side encoded record matches a
+// single query-side QueryKey under an index container's semantics. It powers
+// ExplainDocument and returns an optional human-readable match detail (e.g. the
+// matched pattern, interval, or prefix).
+type RecordMatcher func(record any, query core.QueryKey) (matched bool, detail string, err error)
+
+// ExactTermMatcher is the reusable RecordMatcher for exact-term dictionary
+// containers (default FlatDict, mph_dict, fst_dict, or custom exact dicts).
+func ExactTermMatcher(record any, query core.QueryKey) (bool, string, error) {
+	if query.Kind != core.QueryKeyString {
+		return false, "", fmt.Errorf("exact term index: query must be string, got %T", query.Value())
+	}
+	var term string
+	switch r := record.(type) {
+	case string:
+		term = r
+	case []byte:
+		term = string(r)
+	default:
+		return false, "", fmt.Errorf("exact term index: expected string or []byte record, got %T", record)
+	}
+	if term == query.Str {
+		return true, fmt.Sprintf("matched term %q", term), nil
+	}
+	return false, "", nil
+}
+
 // IndexDef describes a registered index implementation.
 type IndexDef struct {
 	Reader  IndexReaderFactory
 	Builder IndexBuilderFactory
+	// Match defines pairwise (record, query) matching semantics for ExplainDocument.
+	// Exact-term dictionaries can reuse ExactTermMatcher. Leaving Match nil causes
+	// ExplainDocument to fail closed with ErrExplainUnsupported instead of silently
+	// falling back to equality.
+	Match RecordMatcher
 }
 
 var (
@@ -167,4 +206,36 @@ func ValidateFieldOptions(fields []core.SchemaField) error {
 		}
 	}
 	return nil
+}
+
+// ValidateExplainable verifies that every field's IndexType is registered AND
+// declares an IndexDef.Match explainer.
+func ValidateExplainable(fields []core.SchemaField) error {
+	registryMu.RLock()
+	defer registryMu.RUnlock()
+	for _, field := range fields {
+		kind := field.Option.IndexType
+		def, ok := registry[kind]
+		if !ok {
+			return fmt.Errorf("field %s: %w: %q", field.Field, core.ErrUnknownContainer, kind)
+		}
+		if def.Match == nil {
+			return fmt.Errorf("field %s (index %q): %w", field.Field, kind, ErrExplainUnsupported)
+		}
+	}
+	return nil
+}
+
+// MatchRecord invokes the registered RecordMatcher for kind.
+func MatchRecord(kind string, record any, query core.QueryKey) (bool, string, error) {
+	registryMu.RLock()
+	def, ok := registry[kind]
+	registryMu.RUnlock()
+	if !ok {
+		return false, "", fmt.Errorf("%w: %q", core.ErrUnknownContainer, kind)
+	}
+	if def.Match == nil {
+		return false, "", fmt.Errorf("index %q: %w", kind, ErrExplainUnsupported)
+	}
+	return def.Match(record, query)
 }

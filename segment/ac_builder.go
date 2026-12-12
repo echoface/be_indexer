@@ -3,6 +3,7 @@ package segment
 import (
 	"encoding/binary"
 	"fmt"
+	"unicode/utf8"
 
 	"github.com/echoface/be_indexer/core"
 )
@@ -62,25 +63,41 @@ func (b *ACBuilder) internSymbol(ch rune) uint32 {
 
 // AddRecord accumulates term → entry mappings via the merger.
 func (b *ACBuilder) AddRecord(record any, entries []core.EntryID) error {
-	term, ok := record.(string)
-	if !ok {
-		termBytes, ok2 := record.([]byte)
-		if !ok2 {
-			return fmt.Errorf("ACBuilder: expected string or []byte record, got %T", record)
+	switch r := record.(type) {
+	case string:
+		if len(r) == 0 {
+			return fmt.Errorf("%w: ac_matcher empty pattern is not allowed", core.ErrEmptyConstraint)
 		}
-		return b.merger.Add(termBytes, entries)
+		if !utf8.ValidString(r) {
+			return fmt.Errorf("ac_matcher pattern is not valid UTF-8")
+		}
+		return b.merger.Add([]byte(r), entries)
+	case []byte:
+		if len(r) == 0 {
+			return fmt.Errorf("%w: ac_matcher empty pattern is not allowed", core.ErrEmptyConstraint)
+		}
+		if !utf8.Valid(r) {
+			return fmt.Errorf("ac_matcher pattern is not valid UTF-8")
+		}
+		return b.merger.Add(r, entries)
+	default:
+		return fmt.Errorf("ACBuilder: expected string or []byte record, got %T", record)
 	}
-	return b.merger.Add([]byte(term), entries)
 }
 
 func (b *ACBuilder) AddPosting(term string, ref PostingRef) error {
-	termID := uint32(len(b.refs))
-	b.refs = append(b.refs, ref)
-
+	if len(term) == 0 {
+		return fmt.Errorf("%w: ac_matcher empty pattern is not allowed", core.ErrEmptyConstraint)
+	}
+	if !utf8.ValidString(term) {
+		return fmt.Errorf("ac_matcher pattern is not valid UTF-8")
+	}
 	runes := []rune(term)
 	if len(runes) == 0 {
-		return nil
+		return fmt.Errorf("%w: ac_matcher empty pattern is not allowed", core.ErrEmptyConstraint)
 	}
+	termID := uint32(len(b.refs))
+	b.refs = append(b.refs, ref)
 
 	curr := uint32(0)
 	for _, ch := range runes {

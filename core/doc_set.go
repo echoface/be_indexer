@@ -4,12 +4,8 @@ import (
 	"github.com/RoaringBitmap/roaring/roaring64"
 )
 
-// BitmapDocSet is a compact roaring-backed DocID set used by the full+delta
-// merge layer.
-//
-// It deliberately lives above BooleanEngine: a single BooleanEngine-level
-// DocVisibilityMask filter cannot represent update/recreate semantics across full and
-// delta indexes, because it would filter the same DocID in both layers.
+// BitmapDocSet is a compact roaring-backed DocID set used for query results,
+// per-engine hidden-doc filtering, and the full+delta merge layer.
 type BitmapDocSet struct {
 	bits *roaring64.Bitmap
 }

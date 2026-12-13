@@ -25,7 +25,7 @@ flowchart TD
 |---|---|
 | 根包 | 按 `document` / `query` / `score` / `build` / `segment` / `snapshot` 提供最小稳定 L1 入口（含 `Publish` / `Rollback` / `CollectGarbage`） |
 | `builder` | Document 校验、编码、写入 Segment；full/delta 代构建、`.build.lock` 与原子 `Publish` |
-| `parser` | `SchemaCodec`、`PredicateEncoder`、`ValueTokenizer`；严格大整数与非空约束校验 |
+| `parser` | `SchemaCodec`、`PredicateEncoder`（`DefaultEncoder`/`NumberEncoder`/`RangeEncoder`/`ACEncoder`）；严格大整数与非空约束校验 |
 | `segment` | Segment v6 布局、序列化、mmap/heap Reader（显式 `Close`）、容器注册表、外排与打开期校验 |
 | `engine` | 基于 `PostingIterator`/`FieldCursor` 的布尔归并、collector 适配、full/delta 可见性与 Top K |
 | `core` | 强类型 ID、规则模型、游标算法、集合、collector、`ScoreTable`/`AtomicScoreSource` |
@@ -100,17 +100,17 @@ range 验证使用迭代遍历，避免坏树导致递归栈溢出。检查不�
 Assignments → 每字段 encoder.EncodeAssignment → []EncodedQuery{Value}
             → 预解析 ResolvedField.MatchQuery(IndexType, Value)
             → []PostingIterator → 每字段 FieldCursor
-            → matchConjunctions → DocVisibilityMask → collector
+            → matchConjunctions → hiddenDocs → collector
 ```
 
-查询初始化时把每段 wildcard 的 SliceIterator 放进单个 FieldCursor 懒归并，普通字段也把各段/各查询值的 posting 游标组合为 FieldCursor。构造引擎时预解析字段，热路径不重复查找字段映射。所有段在一次查询中串行组合和归并。
+查询初始化时把每段 wildcard 的池化 `FlatPostingCursor` 放进单个 `FieldCursor` 懒归并，普通字段也把各段/各查询值的 posting 游标组合为 `FieldCursor`。构造引擎时预解析字段，热路径不重复查找字段映射。所有段在一次查询中串行组合和归并。
 
 ### K-Groups 归并
 
 1. 按当前 EntryID 排序 FieldCursor，从最小头部读取 K，所需字段数为 `max(K,1)`。
 2. 第 `max(K,1)` 个头部形成 pivot；不足 K 个字段的候选跳过。
 3. 支持分数剪枝时，以 pivot 请求内部剪枝能力（`internal/scoreprune`）。仅使用可证明不会漏掉赢家的跳转，并推进全部游标，包括 Exclude/wildcard。
-4. 前若干头部属于同一 Conjunction 时，Include 经 DocVisibilityMask 后交给 collector；Exclude 命中则把相关游标推进到该 Conjunction 之后，不影响同 Document 的其他 OR 子句。
+4. 前若干头部属于同一 Conjunction 时，Include 经 `hiddenDocs`（`*BitmapDocSet`）过滤后交给 collector；Exclude 命中则把相关游标推进到该 Conjunction 之后，不影响同 Document 的其他 OR 子句。
 5. 用 SkipTo 推进，再用 `RemoveExhausted()` 移除排序后末尾的耗尽游标，直到耗尽或 collector 返回 CollectStop。
 
 SkipTo 使用 galloping 加二分，在小步推进时减少搜索范围。K 直接从 EntryID 读取，不做物理 K 分桶。
@@ -127,7 +127,7 @@ Collector 结果顺序未指定；调用方独占实例、复用前 Reset。Coll
 Result = (FullResult − ChangedDocs) ∪ (可见 DeltaResults − DeletedDocs)
 ```
 
-loader 已为较旧 delta 配置 DocVisibilityMask，屏蔽较新 delta 的 changed_docs。手动构造 IndexSnapshot 时由调用方保证此条件。
+loader 已为较旧 delta 配置 `SetHiddenDocs`（`*BitmapDocSet`），屏蔽较新 delta 的 `changed_docs`。手动构造 `IndexSnapshot` 时由调用方保证此条件。
 
 - `Retrieve` 逐层生成 bitmap，再批量 AndNot/Or。
 - `RetrieveWithCollector` 逐层流式写入一个共享 collector：先过滤 ChangedDocs/DeletedDocs，再去重/消耗配额；CollectStop 阻止后续层执行。

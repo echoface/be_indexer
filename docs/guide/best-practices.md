@@ -150,7 +150,7 @@ fields := be_indexer.Schema{
 全量构建负责“当前完整规则集”的一个不可变代（generation）。它采用流式输入与外部排序，降低语料整体物化的成本；内存并非严格有界，仍取决于热点 key、DocID 去重集合、最终字典以及 range 构建的区间数据。
 
 ```go
-import "github.com/echoface/be_indexer/builder"
+import "github.com/echoface/be_indexer/v2/builder"
 
 b, err := be_indexer.NewFullIndexBuilder(be_indexer.FullIndexBuildOptions{
     Root:              "/data/index",
@@ -200,7 +200,7 @@ Result = (FullResult - ChangedDocs) ∪ (DeltaResults - DeletedDocs)
 **业务推荐一个 full + 一个累计 delta**，两者均可包含多个 segment。假设 full 包含截至位置 100 的数据，第一轮 delta 覆盖 `(100, 110]`；下一轮应构建覆盖 `(100, 120]` 的累计 delta 并替换上一轮。只用 `(110, 120]` 替换旧 delta 会丢失前一轮变更，也不满足 Manifest 的连续性校验。业务需保留 full 之后的完整变更，或维护每个 DocID 的最新变更状态（包括删除），作为累计 delta 的构建输入。
 
 ```go
-import "github.com/echoface/be_indexer/builder"
+import "github.com/echoface/be_indexer/v2/builder"
 
 d, err := be_indexer.NewDeltaIndexBuilder(be_indexer.DeltaIndexBuildOptions{
     Root:                   "/data/index",

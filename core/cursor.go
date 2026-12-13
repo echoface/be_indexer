@@ -20,38 +20,42 @@ func (s *SliceIterator) Current() EntryID {
 	return s.EIDs[s.cursor]
 }
 
-func (s *SliceIterator) SkipTo(target EntryID) EntryID {
-	n := len(s.EIDs)
-	if s.cursor >= n {
-		return EndEntryID
+// GallopEntryID returns the smallest index in [start, len(data)] with
+// data[idx] >= target. Exponential probing collapses sequential advances
+// (the dominant pattern in matchConjunctions) to a single comparison.
+func GallopEntryID(data []EntryID, start int, target EntryID) int {
+	n := len(data)
+	if start >= n {
+		return n
 	}
-	// Galloping search: exponential probe to locate a narrow search window,
-	// then binary search within that window. Collapses to a single check
-	// for sequential advances (the dominant pattern in matchConjunctions).
-	lo := s.cursor
-	if s.EIDs[lo] >= target {
-		return s.EIDs[lo]
+	if data[start] >= target {
+		return start
 	}
-	lo++
-	hi := lo
+	lo := start + 1
 	step := 1
-	for hi < n && s.EIDs[hi] < target {
+	hi := start + step
+	for hi < n && data[hi] < target {
 		lo = hi + 1
-		step *= 2
-		hi = s.cursor + step
+		step <<= 1
+		hi = start + step
 	}
 	if hi >= n {
 		hi = n - 1
 	}
-	for lo <= hi {
-		mid := lo + (hi-lo)/2
-		if s.EIDs[mid] < target {
-			lo = mid + 1
+	left, right := lo, hi+1
+	for left < right {
+		mid := int(uint(left+right) >> 1)
+		if data[mid] < target {
+			left = mid + 1
 		} else {
-			hi = mid - 1
+			right = mid
 		}
 	}
-	s.cursor = lo
+	return left
+}
+
+func (s *SliceIterator) SkipTo(target EntryID) EntryID {
+	s.cursor = GallopEntryID(s.EIDs, s.cursor, target)
 	return s.Current()
 }
 
@@ -174,17 +178,6 @@ func (f *FieldCursor) ReachEnd() bool {
 	return len(f.Iters) == 0
 }
 
-func (f *FieldCursor) DumpInfo() []string {
-	var res []string
-	for _, it := range f.Iters {
-		if it == nil || it.Current().IsEnd() {
-			continue
-		}
-		res = append(res, it.Current().DocString())
-	}
-	return res
-}
-
 // FieldCursors is a wrapper over []FieldCursor ordered by current EntryID.
 // It uses insertion sort because matchConjunctions leaves the slice almost sorted.
 type FieldCursors struct {
@@ -281,21 +274,6 @@ func (fcs *FieldCursors) AdvanceFirst(k int, nextID EntryID) {
 // Exclude short-circuit and doc-level skips.
 func (fcs *FieldCursors) AdvanceAllBelow(nextID EntryID) {
 	for i := range fcs.items {
-		if fcs.items[i].Current() < nextID {
-			fcs.items[i].SkipTo(nextID)
-		}
-	}
-	fcs.Sort()
-}
-
-// ShortCircuitAfter conditionally advances all elements after the first k
-// whose current EntryID is less than nextID, then re-sorts.
-func (fcs *FieldCursors) ShortCircuitAfter(k int, nextID EntryID) {
-	n := len(fcs.items)
-	if k >= n {
-		return
-	}
-	for i := k; i < n; i++ {
 		if fcs.items[i].Current() < nextID {
 			fcs.items[i].SkipTo(nextID)
 		}

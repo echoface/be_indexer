@@ -5,10 +5,10 @@ import (
 	"io"
 	"testing"
 
-	"github.com/echoface/be_indexer/builder"
-	"github.com/echoface/be_indexer/core"
-	"github.com/echoface/be_indexer/loader"
-	"github.com/echoface/be_indexer/manifest"
+	"github.com/echoface/be_indexer/v2/builder"
+	"github.com/echoface/be_indexer/v2/core"
+	"github.com/echoface/be_indexer/v2/loader"
+	"github.com/echoface/be_indexer/v2/manifest"
 )
 
 func dedupFields() core.Schema {
@@ -108,7 +108,7 @@ func TestFullIndexBuilder_DuplicateDocIDFailSkip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
-	m, err := builder.NewSnapshotManifest(builder.SnapshotManifestRequest{
+	m, err := builder.NewSnapshotManifest(builder.PublishRequest{
 		IndexName:  "dedup-test",
 		Generation: 1,
 		Fields:     dedupFields(),
@@ -187,7 +187,7 @@ func TestFullIndexBuilder_PartialEncodeIsAtomic(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
-	m, err := builder.NewSnapshotManifest(builder.SnapshotManifestRequest{
+	m, err := builder.NewSnapshotManifest(builder.PublishRequest{
 		IndexName:  "atomic-test",
 		Generation: 1,
 		Fields:     dedupFields(),

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/echoface/be_indexer/core"
+	"github.com/echoface/be_indexer/v2/core"
 )
 
 // makeE creates a properly encoded EntryID with the given K, document id, and include flag.

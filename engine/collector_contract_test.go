@@ -3,9 +3,9 @@ package engine_test
 import (
 	"testing"
 
-	"github.com/echoface/be_indexer/core"
-	"github.com/echoface/be_indexer/engine"
-	"github.com/echoface/be_indexer/internal/scoreprune"
+	"github.com/echoface/be_indexer/v2/core"
+	"github.com/echoface/be_indexer/v2/engine"
+	"github.com/echoface/be_indexer/v2/internal/scoreprune"
 	. "github.com/smartystreets/goconvey/convey"
 )
 

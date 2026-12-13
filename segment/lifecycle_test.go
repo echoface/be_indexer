@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/echoface/be_indexer/core"
+	"github.com/echoface/be_indexer/v2/core"
 	. "github.com/smartystreets/goconvey/convey"
 )
 

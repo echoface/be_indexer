@@ -7,7 +7,7 @@ import (
 	"sort"
 	"unsafe"
 
-	"github.com/echoface/be_indexer/core"
+	"github.com/echoface/be_indexer/v2/core"
 )
 
 // RangeIndex is the zero-copy memory-mappable container behind the "ext_range"

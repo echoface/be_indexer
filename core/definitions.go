@@ -5,7 +5,6 @@ package core
 import (
 	"context"
 	"errors"
-	"fmt"
 )
 
 // --------------------------------------------------------------------------------
@@ -13,8 +12,6 @@ import (
 // --------------------------------------------------------------------------------
 
 const (
-	WildcardFieldName = FieldName("_Z_")
-
 	IndexNameDefault     = "default"
 	IndexNameACMatcher   = "ac_matcher"
 	IndexNameExtendRange = "ext_range"
@@ -22,7 +19,6 @@ const (
 
 var (
 	ErrFieldNotConfigured       = errors.New("field not configured")
-	ErrFieldContainerRequired   = errors.New("field container required")
 	ErrUnknownContainer         = errors.New("unknown field container")
 	ErrUnsupportedPredicate     = errors.New("unsupported predicate")
 	ErrUnknownQueryField        = errors.New("unknown query field")
@@ -190,14 +186,6 @@ func NewRetrieveCtx(ass Assignments, opts ...QueryOption) RetrieveContext {
 // Posting Iterators (the core retrieval abstraction)
 // --------------------------------------------------------------------------------
 
-// Term names a (field, value) pair for diagnostics and Explain output.
-type Term struct {
-	Field FieldName
-	Value any
-}
-
-var WildcardTerm = NewTerm(WildcardFieldName, 0)
-
 // PostingIterator is the minimal cursor abstraction for a single posting list.
 // Both in-memory (SliceIterator) and mmap (FlatPostingCursor) implement this.
 type PostingIterator interface {
@@ -205,21 +193,4 @@ type PostingIterator interface {
 	SkipTo(target EntryID) EntryID
 	// ReachEnd reports whether the iterator has exhausted its posting list.
 	ReachEnd() bool
-}
-
-// NewTerm creates a Term for a field/value pair.
-func NewTerm(field FieldName, v interface{}) Term {
-	return Term{Field: field, Value: v}
-}
-
-// String returns a debug representation of the term.
-func (key *Term) String() string {
-	switch v := key.Value.(type) {
-	case string:
-		return fmt.Sprintf("[%s,%s]", key.Field, v)
-	case int8, int16, int, int32, int64, uint8, uint16, uint, uint32, uint64:
-		return fmt.Sprintf("[%s,%d]", key.Field, v)
-	default:
-		return fmt.Sprintf("[%s,%+v]", key.Field, key.Value)
-	}
 }

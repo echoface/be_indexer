@@ -9,9 +9,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/echoface/be_indexer/core"
-	"github.com/echoface/be_indexer/loader"
-	"github.com/echoface/be_indexer/manifest"
+	"github.com/echoface/be_indexer/v2/core"
+	"github.com/echoface/be_indexer/v2/loader"
+	"github.com/echoface/be_indexer/v2/manifest"
 )
 
 func writeSimpleIndex(t *testing.T, root, manifestName string, docValue int, generation uint64) {

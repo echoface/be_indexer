@@ -9,8 +9,8 @@ import (
 	"path/filepath"
 	"sort"
 
-	"github.com/echoface/be_indexer/core"
-	"github.com/echoface/be_indexer/internal/filelock"
+	"github.com/echoface/be_indexer/v2/core"
+	"github.com/echoface/be_indexer/v2/internal/filelock"
 )
 
 // ErrManifestExists is returned when publishing would overwrite an immutable

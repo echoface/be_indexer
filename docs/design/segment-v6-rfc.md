@@ -59,7 +59,7 @@ bits: 63    56 55               12 11       4 3   1  0
 **核心收益**：
 1. **单 K 组内 DocID 全局有序且连续**：`ScoreTable` 的区间剪枝（通过 `internal/scoreprune`）只需在 K 组边界重启（`kStep = 1 << 56`），不再受 `conjIndex` 数量影响，多子句规则下剪枝跳转跨度最高提升 256×。
 2. **Doc 级整组跳过**：
-   - 在 `matchConjunctions` 中，当某 `docID` 已被 `liveDocs` 隐藏时，直接将游标跳至 `DocNextEntryID(stepK, docID)`，一次性跳过该文档在当前 K 组的所有剩余 Conjunction。
+   - 在 `matchConjunctions` 中，当某 `docID` 已被 `hiddenDocs` 隐藏时，直接将游标跳至 `DocNextEntryID(stepK, docID)`，一次性跳过该文档在当前 K 组的所有剩余 Conjunction。
    - 在 `TopKCollector` 的分数剪枝路径中，当某 `docID` 不可竞争或已在胜出堆中时，直接跳过该文档在当前 K 组的全部 Conjunction。
 3. **评分表简化**：`ScoreTable` 输入本身按有符号 `DocID` 严格递增，转换后的 `biasedDocID` 天然严格递增，彻底消除正负切分与逆序拷贝。
 

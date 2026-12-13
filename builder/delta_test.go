@@ -3,8 +3,8 @@ package builder_test
 import (
 	"testing"
 
-	"github.com/echoface/be_indexer/builder"
-	"github.com/echoface/be_indexer/core"
+	"github.com/echoface/be_indexer/v2/builder"
+	"github.com/echoface/be_indexer/v2/core"
 )
 
 func TestBuildDeltaPlanKeepsLatestMutation(t *testing.T) {

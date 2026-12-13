@@ -16,7 +16,6 @@ type segmentBlockWriter struct {
 	w           io.Writer
 	off         *uint64
 	blockIndex  map[string]BlockDef
-	checksums   map[string]string
 	curChecksum hash.Hash
 	openStream  bool
 }
@@ -26,14 +25,12 @@ func newSegmentBlockWriter(
 	w io.Writer,
 	off *uint64,
 	blockIndex map[string]BlockDef,
-	checksums map[string]string,
 ) *segmentBlockWriter {
 	return &segmentBlockWriter{
 		field:      field,
 		w:          w,
 		off:        off,
 		blockIndex: blockIndex,
-		checksums:  checksums,
 	}
 }
 
@@ -48,10 +45,10 @@ func (bw *segmentBlockWriter) WriteBlock(kind string, data []byte) error {
 	return s.Close()
 }
 
-// OpenBlock begins a streamed block. It aligns the stream to 8 bytes, records
-// the post-alignment offset, and starts an incremental checksum. The returned
-// blockStream feeds bytes straight through writeBytes (advancing the shared
-// offset and checksum) so a large payload never has to be buffered.
+// OpenBlock begins a streamed block for bw.field. It aligns the stream to 8
+// bytes, records the post-alignment offset, and starts an incremental checksum.
+// The returned blockStream feeds bytes straight through writeBytes (advancing
+// the shared offset and checksum) so a large payload never has to be buffered.
 func (bw *segmentBlockWriter) OpenBlock(kind string) (BlockStream, error) {
 	if bw.field == "" {
 		return nil, fmt.Errorf("segmentBlockWriter: empty field name")
@@ -59,6 +56,10 @@ func (bw *segmentBlockWriter) OpenBlock(kind string) (BlockStream, error) {
 	if kind == "" || kind == BlockKindWildcards {
 		return nil, fmt.Errorf("segmentBlockWriter: invalid block kind %q", kind)
 	}
+	return bw.openNamedBlock(blockKey(bw.field, kind), bw.field, kind)
+}
+
+func (bw *segmentBlockWriter) openNamedBlock(key, field, kind string) (BlockStream, error) {
 	if bw.openStream {
 		return nil, fmt.Errorf("segmentBlockWriter: previous block stream still open")
 	}
@@ -67,12 +68,14 @@ func (bw *segmentBlockWriter) OpenBlock(kind string) (BlockStream, error) {
 	}
 	bw.openStream = true
 	bw.beginChecksum()
-	return &blockStream{bw: bw, kind: kind, offset: *bw.off}, nil
+	return &blockStream{bw: bw, key: key, field: field, kind: kind, offset: *bw.off}, nil
 }
 
 // blockStream is a single in-progress block owned by one segmentBlockWriter.
 type blockStream struct {
 	bw     *segmentBlockWriter
+	key    string
+	field  string
 	kind   string
 	offset uint64
 	closed bool
@@ -95,18 +98,15 @@ func (s *blockStream) Close() error {
 	bw := s.bw
 	bw.openStream = false
 	sum := bw.finishChecksum()
-	name := blockKey(bw.field, s.kind)
-	if _, exists := bw.blockIndex[name]; exists {
-		return fmt.Errorf("segmentBlockWriter: duplicate block %q (field=%q kind=%q)", name, bw.field, s.kind)
+	if _, exists := bw.blockIndex[s.key]; exists {
+		return fmt.Errorf("segmentBlockWriter: duplicate block %q (field=%q kind=%q)", s.key, s.field, s.kind)
 	}
-	bw.blockIndex[name] = BlockDef{
-		Field:  bw.field,
-		Kind:   s.kind,
-		Offset: s.offset,
-		Size:   *bw.off - s.offset,
-	}
-	if sum != "" {
-		bw.checksums[name] = sum
+	bw.blockIndex[s.key] = BlockDef{
+		Field:    s.field,
+		Kind:     s.kind,
+		Offset:   s.offset,
+		Size:     *bw.off - s.offset,
+		Checksum: sum,
 	}
 	return nil
 }
@@ -147,10 +147,3 @@ func (bw *segmentBlockWriter) writeBytes(b []byte) error {
 	}
 	return nil
 }
-
-/*
-// WriteWildcardsBlock writes the wildcard entries block.
-func (sw *segmentBlockWriter) WriteWildcardsBlock(entries core.Entries) error {
-	...
-}
-*/

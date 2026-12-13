@@ -30,9 +30,9 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/echoface/be_indexer/core"
-	"github.com/echoface/be_indexer/parser"
-	"github.com/echoface/be_indexer/segment"
+	"github.com/echoface/be_indexer/v2/core"
+	"github.com/echoface/be_indexer/v2/parser"
+	"github.com/echoface/be_indexer/v2/segment"
 )
 
 // IndexName selects this index/encoder pair in FieldOption.IndexType.

@@ -14,7 +14,7 @@ import (
 
 	mmapgo "github.com/blevesearch/mmap-go"
 
-	"github.com/echoface/be_indexer/core"
+	"github.com/echoface/be_indexer/v2/core"
 )
 
 // ErrReaderClosed is returned when querying a SegmentReader or ResolvedField after Close().

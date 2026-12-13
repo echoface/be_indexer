@@ -118,7 +118,7 @@
 
           <div class="callout">
             <span class="callout-icon">i</span>
-            <p><strong>为什么 pivot 之后的分数上界是安全的？</strong>上界只用于“跳过不可能胜出的区间”，从不把不匹配的 Document 变成匹配。所有实际结果仍经过布尔匹配、liveDocs/full-delta 可见性过滤和去重。</p>
+            <p><strong>为什么 pivot 之后的分数上界是安全的？</strong>上界只用于“跳过不可能胜出的区间”，从不把不匹配的 Document 变成匹配。所有实际结果仍经过布尔匹配、hiddenDocs/full-delta 可见性过滤和去重。</p>
           </div>
         </section>
 
@@ -269,7 +269,7 @@ ranked, err := holder.RetrieveTopK(assignments, 100, nil)</code></pre>
           </div>
 
           <h3 class="h3">Composite 的共享堆（Delta 优先预热）</h3>
-          <p><code>CompositeEngine</code> 在 Top-K 模式下<strong>先扫描体积更小的 Delta 层</strong>，快速收集热更/新上架的高分文档以抬高堆阈值，再带着已经抬高的阈值去剪枝庞大的 Full 层。full 的 ChangedDocs、delta 的 DeletedDocs 和各 engine 的 liveDocs 在加入 collector 之前生效，且利用 v6 <code>DocNextEntryID</code> 对隐藏或不可竞争文档执行 Doc 级整组跳过。</p>
+          <p><code>CompositeEngine</code> 在 Top-K 模式下<strong>先扫描体积更小的 Delta 层</strong>，快速收集热更/新上架的高分文档以抬高堆阈值，再带着已经抬高的阈值去剪枝庞大的 Full 层。full 的 ChangedDocs、delta 的 DeletedDocs 和各 engine 的 hiddenDocs 在加入 collector 之前生效，且利用 v6 <code>DocNextEntryID</code> 对隐藏或不可竞争文档执行 Doc 级整组跳过。</p>
 
           <div class="formula">Result = (FullResult − ChangedDocs) ∪ (可见 DeltaResults − DeletedDocs)</div>
 

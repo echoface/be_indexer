@@ -3,7 +3,7 @@ package segment
 import (
 	"fmt"
 
-	"github.com/echoface/be_indexer/core"
+	"github.com/echoface/be_indexer/v2/core"
 )
 
 // DictIndex is the default IndexReader for fields backed by FlatDict + FlatPostingList.

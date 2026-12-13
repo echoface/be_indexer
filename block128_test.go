@@ -7,10 +7,10 @@ import (
 	"sort"
 	"testing"
 
-	"github.com/echoface/be_indexer"
-	_ "github.com/echoface/be_indexer/container/fst"
-	_ "github.com/echoface/be_indexer/container/mph"
-	"github.com/echoface/be_indexer/core"
+	"github.com/echoface/be_indexer/v2"
+	_ "github.com/echoface/be_indexer/v2/container/fst"
+	_ "github.com/echoface/be_indexer/v2/container/mph"
+	"github.com/echoface/be_indexer/v2/core"
 )
 
 func bitmapToSortedSlice(s *be_indexer.BitmapDocSet) []core.DocID {
@@ -60,7 +60,7 @@ func buildAllContainerCorpus(docCount int) (be_indexer.Schema, []*be_indexer.Doc
 		if i%97 == 0 {
 			c := be_indexer.NewConjunction()
 			c.Exclude("city", "blocked")
-			doc.AddConjunctions(c)
+			doc.AddConjunction(c)
 			docs = append(docs, doc)
 			continue
 		}
@@ -90,14 +90,14 @@ func buildAllContainerCorpus(docCount int) (be_indexer.Schema, []*be_indexer.Doc
 			c1.Between("age", 20, 40)
 			c1.Exclude("city", cities[(i+1)%len(cities)])
 		}
-		doc.AddConjunctions(c1)
+		doc.AddConjunction(c1)
 
 		// Add a second conjunction on some docs (tests Mode 1 conjIndex > 0)
 		if i%7 == 0 {
 			c2 := be_indexer.NewConjunction()
 			c2.Include("city", cities[(i+2)%len(cities)])
 			c2.Exclude("tag", tags[rng.Intn(len(tags))])
-			doc.AddConjunctions(c2)
+			doc.AddConjunction(c2)
 		}
 
 		docs = append(docs, doc)
@@ -306,7 +306,7 @@ func TestBlock128_FullCompressedAndDeltaRawInHolder(t *testing.T) {
 	c20 := be_indexer.NewConjunction()
 	c20.Include("city", "bj")
 	c20.Include("age", int64(25))
-	up20.AddConjunctions(c20)
+	up20.AddConjunction(c20)
 	if err := db.AddMutation(be_indexer.Mutation{Op: be_indexer.MutationUpsert, DocID: 20, Version: 1, Document: up20}); err != nil {
 		t.Fatal(err)
 	}
@@ -315,7 +315,7 @@ func TestBlock128_FullCompressedAndDeltaRawInHolder(t *testing.T) {
 	cNew.Include("city", "bj")
 	cNew.Include("tag", "vip")
 	cNew.Between("age", 20, 30)
-	newDoc.AddConjunctions(cNew)
+	newDoc.AddConjunction(cNew)
 	if err := db.AddMutation(be_indexer.Mutation{Op: be_indexer.MutationUpsert, DocID: 9001, Version: 1, Document: newDoc}); err != nil {
 		t.Fatal(err)
 	}
@@ -377,7 +377,7 @@ func TestBlock128_OptionValidation(t *testing.T) {
 	doc := be_indexer.NewDocument(1)
 	c := be_indexer.NewConjunction()
 	c.Include("city", "bj")
-	doc.AddConjunctions(c)
+	doc.AddConjunction(c)
 
 	var buf bytes.Buffer
 	if err := be_indexer.BuildSegment(&buf, schema, []*be_indexer.Document{doc}, be_indexer.BuildSegmentOptions{
@@ -433,7 +433,7 @@ func BenchmarkBlock128Retrieve(b *testing.B) {
 			if i%5 == 0 {
 				c.Include("f4", fmt.Sprintf("v%d", i%100))
 			}
-			d.AddConjunctions(c)
+			d.AddConjunction(c)
 			docs[i] = d
 		}
 		return docs

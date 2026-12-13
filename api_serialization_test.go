@@ -4,9 +4,9 @@ import (
 	"encoding/json"
 	"testing"
 
-	be "github.com/echoface/be_indexer"
-	"github.com/echoface/be_indexer/core"
-	"github.com/echoface/be_indexer/segment"
+	be "github.com/echoface/be_indexer/v2"
+	"github.com/echoface/be_indexer/v2/core"
+	"github.com/echoface/be_indexer/v2/segment"
 	. "github.com/smartystreets/goconvey/convey"
 )
 
@@ -27,7 +27,7 @@ func TestRenamedAPISerialization(t *testing.T) {
 		So(err, ShouldBeNil)
 		So(string(encoded), ShouldEqual, documentJSON)
 
-		predicate := core.NewPredicateWithConstraint("age", core.NewConstraint(be.ValueOpLT, int64(55), false))
+		predicate := &core.Predicate{Field: "age", Constraint: core.NewConstraint(be.ValueOpLT, int64(55), false)}
 		encoded, err = json.Marshal(predicate)
 		So(err, ShouldBeNil)
 		So(string(encoded), ShouldEqual, `{"inc":false,"value":55,"operator":2,"field":"age"}`)

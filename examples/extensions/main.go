@@ -13,12 +13,12 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/echoface/be_indexer"
-	_ "github.com/echoface/be_indexer/container/fst"
-	"github.com/echoface/be_indexer/container/geo"
-	_ "github.com/echoface/be_indexer/container/mph"
-	"github.com/echoface/be_indexer/examples/custom_container"
-	"github.com/echoface/be_indexer/segment"
+	"github.com/echoface/be_indexer/v2"
+	_ "github.com/echoface/be_indexer/v2/container/fst"
+	"github.com/echoface/be_indexer/v2/container/geo"
+	_ "github.com/echoface/be_indexer/v2/container/mph"
+	"github.com/echoface/be_indexer/v2/examples/custom_container"
+	"github.com/echoface/be_indexer/v2/segment"
 )
 
 func main() {

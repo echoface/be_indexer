@@ -3,14 +3,13 @@ package engine
 import (
 	"errors"
 	"fmt"
-	"strings"
 	"sync"
 	"sync/atomic"
 
-	"github.com/echoface/be_indexer/core"
-	"github.com/echoface/be_indexer/internal/scoreprune"
-	"github.com/echoface/be_indexer/parser"
-	"github.com/echoface/be_indexer/segment"
+	"github.com/echoface/be_indexer/v2/core"
+	"github.com/echoface/be_indexer/v2/internal/scoreprune"
+	"github.com/echoface/be_indexer/v2/parser"
+	"github.com/echoface/be_indexer/v2/segment"
 )
 
 // ErrEngineClosed is returned when querying a BooleanEngine after Close() (or on a nil receiver).
@@ -19,11 +18,11 @@ var ErrEngineClosed = errors.New("boolean engine is closed")
 // BooleanEngine is a read-only index engine backed by mmap'd Segment v6 readers.
 // It is safe for concurrent use across goroutines.
 type BooleanEngine struct {
-	codec     *parser.SchemaCodec
-	fields    map[core.FieldName]*runtimeField
-	segments  []*segment.SegmentReader
-	liveDocs  *core.DocVisibilityMask
-	scores    core.AtomicScoreSource
+	codec      *parser.SchemaCodec
+	fields     map[core.FieldName]*runtimeField
+	segments   []*segment.SegmentReader
+	hiddenDocs *core.BitmapDocSet
+	scores     core.AtomicScoreSource
 	closed    atomic.Bool
 	closeOnce sync.Once
 	closeErr  error
@@ -83,10 +82,11 @@ func NewBooleanEngine(
 	}, nil
 }
 
-// SetDocVisibilityMask attaches a visibility filter before the engine is published.
-// Neither this pointer nor the mask may be modified concurrently with queries.
-func (e *BooleanEngine) SetDocVisibilityMask(ld *core.DocVisibilityMask) {
-	e.liveDocs = ld
+// SetHiddenDocs attaches an immutable set of DocIDs hidden from this engine
+// before publication. Neither this pointer nor the bitmap may be modified
+// concurrently with queries.
+func (e *BooleanEngine) SetHiddenDocs(hidden *core.BitmapDocSet) {
+	e.hiddenDocs = hidden
 }
 
 // Close releases every underlying segment reader (e.g. unmaps mmap'd files).
@@ -236,7 +236,7 @@ func reportFieldError(obs core.RetrieveObserver, field core.FieldName, err error
 // In Segment v6, EntryID = [K(8) | biasedDocID(44) | index(8) | flags(4)]:
 //   - All conjunctions of a DocID within a K-group sit contiguously in
 //     [DocStartEntryID(K, docID), DocNextEntryID(K, docID)).
-//   - Hidden documents (liveDocs) and already-matched documents (when obs == nil)
+//   - Hidden documents (hiddenDocs) and already-matched documents (when obs == nil)
 //     skip directly to DocNextEntryID(K, docID) in a single pass.
 //   - Exclude hits skip only the vetoed conjunction via AdvanceAllBelow (single Sort).
 //   - Context cancellation is checked every 256 iterations; MaxSteps enforces hard bounds.
@@ -295,7 +295,7 @@ func (e *BooleanEngine) matchConjunctions(ctx *core.RetrieveContext, fieldCursor
 		if conjID == endConjID {
 			docID := conjID.DocID()
 			if eid.IsInclude() {
-				if e.liveDocs != nil && !e.liveDocs.IsVisible(docID) {
+				if e.hiddenDocs != nil && e.hiddenDocs.Contains(docID) {
 					// Doc-level skip: skip all remaining conjunctions of this hidden doc in stepK.
 					fieldCursors.AdvanceAllBelow(core.DocNextEntryID(stepK, docID))
 					fieldCursors.RemoveExhausted()
@@ -391,16 +391,4 @@ func (e *BooleanEngine) initCursors(
 	}
 
 	return fCursors, nil
-}
-
-// DumpIndexInfo writes diagnostic information about the engine.
-func (e *BooleanEngine) DumpIndexInfo(sb *strings.Builder) {
-	var wcCount int
-	for _, seg := range e.segments {
-		wcCount += len(seg.Wildcards())
-	}
-	sb.WriteString("\n+++++++ Mmap Searcher info +++++++++++\n")
-	sb.WriteString(fmt.Sprintf("wildcard info: count:%d\n", wcCount))
-	sb.WriteString(fmt.Sprintf("segments count: %d\n", len(e.segments)))
-	sb.WriteString("\n++++++++++++++dump index info end ++++++++++++++++\n")
 }

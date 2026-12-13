@@ -179,7 +179,7 @@
               </div>
             </div>
           </div>
-          <p class="tiny dim" style="margin-top:12px">每组以自身二分耗时为 100% 归一化。同一优化同时用于内存 <code>SliceIterator</code>（wildcard）与 mmap <code>flatPostingCursor</code>。SkipTo 循环本身不分配；完整 Retrieve 仍允许受控分配。</p>
+          <p class="tiny dim" style="margin-top:12px">每组以自身二分耗时为 100% 归一化。同一优化（<code>core.GallopEntryID</code>）同时用于池化 <code>FlatPostingCursor</code>（含 wildcard 与 mmap posting）、<code>PackedPostingCursor</code> 与内存 <code>SliceIterator</code>。SkipTo 循环本身不分配；完整 Retrieve 仍允许受控分配。</p>
         </section>
 
         <section id="wildcard">
@@ -199,7 +199,7 @@
 
           <div class="callout">
             <span class="callout-icon">i</span>
-            <p><strong>默认路径不依赖 sidecar。</strong>Segment v6 内嵌 <code>__wildcards</code> block；Reader 在对齐的小端主机上借用 mmap，查询时每段 <code>SliceIterator</code> 组合成单个 <code>FieldCursor</code>，内部堆做懒 K 路归并——0 copies、0 sort。Roaring64 是可选存储/加载优化（见 <code>core/wildcard_iter_bench_test.go</code>）。</p>
+            <p><strong>默认路径不依赖 sidecar。</strong>Segment v6 内嵌 <code>__wildcards</code> block；Reader 在对齐的小端主机上借用 mmap，查询时每段池化 <code>FlatPostingCursor</code> 组合成单个 <code>FieldCursor</code>，内部堆做懒 K 路归并——0 copies、0 sort。Roaring64 是可选存储/加载优化（见 <code>core/wildcard_iter_bench_test.go</code>）。</p>
           </div>
         </section>
 

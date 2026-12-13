@@ -1,8 +1,8 @@
 package engine
 
 import (
-	"github.com/echoface/be_indexer/core"
-	"github.com/echoface/be_indexer/internal/scoreprune"
+	"github.com/echoface/be_indexer/v2/core"
+	"github.com/echoface/be_indexer/v2/internal/scoreprune"
 )
 
 // prepareCollector gives ordinary collectors one callback per DocID. Built-in

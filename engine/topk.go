@@ -1,6 +1,6 @@
 package engine
 
-import "github.com/echoface/be_indexer/core"
+import "github.com/echoface/be_indexer/v2/core"
 
 // zeroScoreSource makes RetrieveTopK with no published scores an exact global
 // ranking by ascending signed DocID. NewTopKCollector(k,nil) separately retains

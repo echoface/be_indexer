@@ -5,7 +5,7 @@ import (
 	"sort"
 
 	"github.com/RoaringBitmap/roaring/roaring64"
-	"github.com/echoface/be_indexer/internal/scoreprune"
+	"github.com/echoface/be_indexer/v2/internal/scoreprune"
 )
 
 // MissingScoreMode controls how TopKCollector treats absent (including NaN) scores.

@@ -9,9 +9,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/echoface/be_indexer/core"
-	"github.com/echoface/be_indexer/engine"
-	"github.com/echoface/be_indexer/internal/oracletest"
+	"github.com/echoface/be_indexer/v2/core"
+	"github.com/echoface/be_indexer/v2/engine"
+	"github.com/echoface/be_indexer/v2/internal/oracletest"
 	. "github.com/smartystreets/goconvey/convey"
 )
 
@@ -166,9 +166,7 @@ func TestTopKGlobalOrderingAndVisibility(t *testing.T) {
 			core.NewDocument(3).AddConjunction(core.NewConjunction().Include("a", 1)),
 		})
 		oldDelta := buildSingleEngine(t, simpleFields(), []*core.Document{core.NewDocument(2).AddConjunction(core.NewConjunction().Include("a", 1))})
-		ld := core.NewDocVisibilityMask()
-		ld.Hide(2)
-		oldDelta.SetDocVisibilityMask(ld)
+		oldDelta.SetHiddenDocs(core.NewBitmapDocSet(2))
 		delta := buildSingleEngine(t, simpleFields(), []*core.Document{
 			core.NewDocument(2).AddConjunction(core.NewConjunction().Include("a", 2)),
 			core.NewDocument(4).AddConjunction(core.NewConjunction().Include("a", 1)),

@@ -96,12 +96,12 @@
           <h2 class="h2">01 · 安装</h2>
           <div class="codeblock">
             <div class="codeblock-head"><span class="lang">bash</span><span>go.mod</span><button class="copy-btn" type="button" data-copy>复制</button></div>
-<pre><code>go get github.com/echoface/be_indexer
+<pre><code>go get github.com/echoface/be_indexer/v2
 
 # 可选：使用 mph_dict / fst_dict / proximitygeo 时，
 # 需要 import / side-effect import 对应内置包以完成 init 注册。</code></pre>
           </div>
-          <p>模块路径为 <code>github.com/echoface/be_indexer</code>，Go 版本要求见仓库 <code>go.mod</code>（当前为 Go 1.24）。只使用默认容器时无需额外依赖。</p>
+          <p>模块路径为 <code>github.com/echoface/be_indexer/v2</code>，Go 版本要求见仓库 <code>go.mod</code>（当前为 Go 1.24）。只使用默认容器时无需额外依赖。</p>
         </section>
 
         <section id="schema">
@@ -111,11 +111,11 @@
           <div class="codeblock">
             <div class="codeblock-head"><span class="lang">go</span><span>schema</span><button class="copy-btn" type="button" data-copy>复制</button></div>
 <pre><code>import (
-    be_indexer "github.com/echoface/be_indexer"
+    be_indexer "github.com/echoface/be_indexer/v2"
     // 可选容器/编码器需要 side-effect import（均内置于主模块）：
-    _ "github.com/echoface/be_indexer/container/fst"
-    _ "github.com/echoface/be_indexer/container/mph"
-    _ "github.com/echoface/be_indexer/container/geo"
+    _ "github.com/echoface/be_indexer/v2/container/fst"
+    _ "github.com/echoface/be_indexer/v2/container/mph"
+    _ "github.com/echoface/be_indexer/v2/container/geo"
 )
 
 fields := be_indexer.Schema{
@@ -173,7 +173,7 @@ fields := be_indexer.Schema{
           <h3 class="h3">复杂嵌套规则：用 <code>expr.Compile</code> 自动转 DNF</h3>
           <div class="codeblock">
             <div class="codeblock-head"><span class="lang">go</span><span>AST → DNF compiler</span><button class="copy-btn" type="button" data-copy>复制</button></div>
-<pre><code>import "github.com/echoface/be_indexer/expr"
+<pre><code>import "github.com/echoface/be_indexer/v2/expr"
 
 // 支持任意嵌套 And / Or / Not、区间交集自动归一、矛盾子句剪枝与子句上限保护
 ast := expr.And(
@@ -210,7 +210,7 @@ doc, err := expr.Compile(docID, ast, expr.CompileOptions{MaxConjunctions: 64})</
           <h2 class="h2">04 · 单段构建与查询</h2>
           <div class="codeblock">
             <div class="codeblock-head"><span class="lang">go</span><span>build → load → query</span><button class="copy-btn" type="button" data-copy>复制</button></div>
-<pre><code>import "github.com/echoface/be_indexer"
+<pre><code>import "github.com/echoface/be_indexer/v2"
 
 docs := []*be_indexer.Document{
     be_indexer.NewDocument(1).AddConjunction(

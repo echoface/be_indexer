@@ -3,8 +3,8 @@ package be_indexer
 import (
 	"io"
 
-	"github.com/echoface/be_indexer/builder"
-	"github.com/echoface/be_indexer/core"
+	"github.com/echoface/be_indexer/v2/builder"
+	"github.com/echoface/be_indexer/v2/core"
 )
 
 type (

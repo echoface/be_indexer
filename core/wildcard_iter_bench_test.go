@@ -138,8 +138,6 @@ func newRoaringEntryIter(bm *roaring64.Bitmap) *roaringEntryIter {
 	return r
 }
 
-func (r *roaringEntryIter) Term() Term { return WildcardTerm }
-
 func (r *roaringEntryIter) Current() EntryID {
 	if r.end {
 		return EndEntryID

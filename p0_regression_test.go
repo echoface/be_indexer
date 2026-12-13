@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
-	be "github.com/echoface/be_indexer"
-	_ "github.com/echoface/be_indexer/container/fst"
-	_ "github.com/echoface/be_indexer/container/mph"
-	"github.com/echoface/be_indexer/expr"
+	be "github.com/echoface/be_indexer/v2"
+	_ "github.com/echoface/be_indexer/v2/container/fst"
+	_ "github.com/echoface/be_indexer/v2/container/mph"
+	"github.com/echoface/be_indexer/v2/expr"
 )
 
 func TestP0_BlockNameCollisionsAndWildcardsUnderscore(t *testing.T) {

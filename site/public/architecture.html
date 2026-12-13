@@ -268,7 +268,7 @@
           <h3 class="h3">v6 排序顺序带来的三大直接收益</h3>
           <p>EntryID v6 的无符号升序等价于：<code>K → signed DocID → Conjunction index → Include</code>。这一次性解决了 v5 的三个核心瓶颈：</p>
           <ul>
-            <li><strong>Doc 级整组跳过（<code>DocNextEntryID</code>）：</strong>当某文档被 <code>liveDocs</code> 隐藏，或在未挂 observer 时已经命中，游标直接跳到 <code>DocNextEntryID(K, docID)</code>，一步越过该文档在当前 K 组内的全部剩余 Conjunction。</li>
+            <li><strong>Doc 级整组跳过（<code>DocNextEntryID</code>）：</strong>当某文档被 <code>hiddenDocs</code> 隐藏，或在未挂 observer 时已经命中，游标直接跳到 <code>DocNextEntryID(K, docID)</code>，一步越过该文档在当前 K 组内的全部剩余 Conjunction。</li>
             <li><strong>Top-K 前缀重启次数最高降 256×：</strong>同 K 组内 DocID 天然按有符号升序单调排列，<code>ScoreTable</code> 块上界剪枝只需按 K 边界（<code>1 &lt;&lt; 56</code>）重启，不再受 <code>conjIndex</code> 数量影响，也彻底消除了负 DocID 分段旋转。</li>
             <li><strong>Block128 倒排压缩更紧凑：</strong>同一文档的子句聚集、顺序 DocID 差值集中，<code>mode 0</code> 快路径只需按 <code>(e[i]-e[i-1]) &gt;&gt; 12</code> 打包 44-bit 差值，完全不浪费低 12 位。</li>
           </ul>
@@ -331,7 +331,7 @@
               </tbody>
             </table>
           </div>
-          <p class="tiny dim">历史合成测量，用于解释机制差异，不是当前性能保证。同一优化同时用于内存 <code>SliceIterator</code> 与 mmap <code>flatPostingCursor</code>；SkipTo 循环本身不分配。</p>
+          <p class="tiny dim">历史合成测量，用于解释机制差异，不是当前性能保证。同一优化（<code>core.GallopEntryID</code>）同时用于内存 <code>SliceIterator</code> 与 mmap <code>FlatPostingCursor</code> / <code>PackedPostingCursor</code>；SkipTo 循环本身不分配。</p>
         </section>
 
         <section id="segment">
@@ -473,13 +473,13 @@
             <div class="good-side">
               <h4 style="color:var(--green)">当前实现</h4>
               <ul>
-                <li>每段 <code>SliceIterator</code> 直接引用 mmap</li>
+                <li>每段池化 <code>FlatPostingCursor</code> 直接引用 mmap</li>
                 <li>组合成单个 <code>FieldCursor</code></li>
                 <li>内部堆做懒 K 路归并：0 copies + 0 sort</li>
               </ul>
             </div>
           </div>
-          <p>查询初始化时，每段 wildcard 的 <code>SliceIterator</code> 被放进同一个 <code>FieldCursor</code>。它和普通字段游标一起参与归并，不需要 load-time merge。只有实际被消费的条目才会从 mmap 页中缺页载入。</p>
+          <p>查询初始化时，每段 wildcard 的池化 <code>FlatPostingCursor</code> 被放进同一个 <code>FieldCursor</code>。它和普通字段游标一起参与归并，不需要 load-time merge。只有实际被消费的条目才会从 mmap 页中缺页载入。</p>
 
           <div class="callout warn">
             <span class="callout-icon">!</span>

@@ -7,15 +7,15 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/echoface/be_indexer"
-	_ "github.com/echoface/be_indexer/container/fst"
-	"github.com/echoface/be_indexer/container/geo"
-	_ "github.com/echoface/be_indexer/container/mph"
-	"github.com/echoface/be_indexer/core"
-	example "github.com/echoface/be_indexer/examples/custom_container"
-	"github.com/echoface/be_indexer/oracle"
-	"github.com/echoface/be_indexer/parser"
-	"github.com/echoface/be_indexer/segment"
+	"github.com/echoface/be_indexer/v2"
+	_ "github.com/echoface/be_indexer/v2/container/fst"
+	"github.com/echoface/be_indexer/v2/container/geo"
+	_ "github.com/echoface/be_indexer/v2/container/mph"
+	"github.com/echoface/be_indexer/v2/core"
+	example "github.com/echoface/be_indexer/v2/examples/custom_container"
+	"github.com/echoface/be_indexer/v2/oracle"
+	"github.com/echoface/be_indexer/v2/parser"
+	"github.com/echoface/be_indexer/v2/segment"
 )
 
 func evalRealEngine(t *testing.T, schema be_indexer.Schema, doc *be_indexer.Document, assigns be_indexer.Assignments, buildOpts be_indexer.BuildSegmentOptions, qOpts ...be_indexer.QueryOption) (matched bool, buildErr error, queryErr error) {
@@ -44,7 +44,7 @@ func evalRealEngine(t *testing.T, schema be_indexer.Schema, doc *be_indexer.Docu
 func TestExplainDocument_CustomPrefixContainerParity(t *testing.T) {
 	// Test BOTH:
 	// 1. Custom container with its own encoder
-	// 2. Custom container paired with default ExactTermEncoder (proving match
+	// 2. Custom container paired with DefaultEncoder (proving match
 	//    semantics live on IndexDef, not PredicateEncoder!)
 	schemas := []struct {
 		name   string

@@ -5,10 +5,10 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/echoface/be_indexer/builder"
-	"github.com/echoface/be_indexer/core"
-	"github.com/echoface/be_indexer/loader"
-	"github.com/echoface/be_indexer/manifest"
+	"github.com/echoface/be_indexer/v2/builder"
+	"github.com/echoface/be_indexer/v2/core"
+	"github.com/echoface/be_indexer/v2/loader"
+	"github.com/echoface/be_indexer/v2/manifest"
 )
 
 func TestHolderReusesUnchangedFullOnDeltaReload(t *testing.T) {
@@ -40,7 +40,7 @@ func TestHolderReusesUnchangedFullOnDeltaReload(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	m1, err := builder.NewSnapshotManifest(builder.SnapshotManifestRequest{
+	m1, err := builder.NewSnapshotManifest(builder.PublishRequest{
 		IndexName:  "reuse-test",
 		Generation: 1,
 		Fields:     schema,
@@ -91,7 +91,7 @@ func TestHolderReusesUnchangedFullOnDeltaReload(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	m2, err := builder.NewSnapshotManifest(builder.SnapshotManifestRequest{
+	m2, err := builder.NewSnapshotManifest(builder.PublishRequest{
 		IndexName:  "reuse-test",
 		Generation: 2,
 		Fields:     schema,
@@ -159,7 +159,7 @@ func TestAdditiveSchemaEvolutionAcrossFullAndHolder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m, err := builder.NewSnapshotManifest(builder.SnapshotManifestRequest{
+	m, err := builder.NewSnapshotManifest(builder.PublishRequest{
 		IndexName:  "schema-evo",
 		Generation: 1,
 		Fields:     oldSchema,

@@ -6,7 +6,7 @@ dedicated container** — it registers only a `PredicateEncoder` and stores its
 output as plain terms in the **default** [FlatDict](default.md) index. There is no
 `segment.RegisterIndex` call and no custom on-disk block type.
 
-- Source: [`container/geo/encoder.go`](../../../container/geo/encoder.go) (built-in package `github.com/echoface/be_indexer/container/geo`)
+- Source: [`container/geo/encoder.go`](../../../container/geo/encoder.go) (built-in package `github.com/echoface/be_indexer/v2/container/geo`)
 - Dependency: `github.com/echoface/proximityhash`, `github.com/mmcloughlin/geohash`
 - Registered as: `parser.RegisterPredicateEncoder("proximitygeo")` (constraint operator restricted to `ValueOpEQ`; implements `parser.AssignmentAppender` & `parser.ExplainDetailFormatter`)
 

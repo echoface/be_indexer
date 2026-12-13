@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/echoface/be_indexer/builder"
-	"github.com/echoface/be_indexer/core"
-	"github.com/echoface/be_indexer/loader"
-	"github.com/echoface/be_indexer/manifest"
+	"github.com/echoface/be_indexer/v2/builder"
+	"github.com/echoface/be_indexer/v2/core"
+	"github.com/echoface/be_indexer/v2/loader"
+	"github.com/echoface/be_indexer/v2/manifest"
 )
 
 func artifactFields() core.Schema {
@@ -150,7 +150,7 @@ func TestBuildArtifactThenOpenIndexEndToEnd(t *testing.T) {
 		{DocID: 3, Version: 1, Op: builder.MutationDelete},
 		{DocID: 3, Version: 2, Op: builder.MutationUpsert, Document: core.NewDocument(3).AddConjunction(core.NewConjunction().In("a", 4))},
 	})
-	m, err := builder.NewSnapshotManifest(builder.SnapshotManifestRequest{
+	m, err := builder.NewSnapshotManifest(builder.PublishRequest{
 		IndexName:  "ad-targeting-test",
 		Generation: 2,
 		Fields:     fields,
@@ -201,7 +201,7 @@ func TestFullIndexBuilderStreamingMultiSegmentEndToEnd(t *testing.T) {
 	if len(full.Segments) != 2 {
 		t.Fatalf("expected 2 streaming segments, got %d", len(full.Segments))
 	}
-	m, err := builder.NewSnapshotManifest(builder.SnapshotManifestRequest{
+	m, err := builder.NewSnapshotManifest(builder.PublishRequest{
 		IndexName:  "stream-full-test",
 		Generation: 1,
 		Fields:     fields,
@@ -242,7 +242,7 @@ func TestFullIndexBuilderV5EmbedsWildcards(t *testing.T) {
 		core.NewDocument(100).AddConjunction(core.NewConjunction().NotIn("a", 99)),
 		core.NewDocument(1).AddConjunction(core.NewConjunction().NotIn("a", 99)),
 	})
-	m, err := builder.NewSnapshotManifest(builder.SnapshotManifestRequest{
+	m, err := builder.NewSnapshotManifest(builder.PublishRequest{
 		IndexName:  "segment-v5-test",
 		Generation: 1,
 		Fields:     fields,
@@ -295,7 +295,7 @@ func TestDeltaIndexBuilderDeleteOnly(t *testing.T) {
 	if delta.ChangedDocCount != 1 || delta.DeletedDocCount != 1 {
 		t.Fatalf("delta change counts mismatch: changed=%d deleted=%d", delta.ChangedDocCount, delta.DeletedDocCount)
 	}
-	m, err := builder.NewSnapshotManifest(builder.SnapshotManifestRequest{
+	m, err := builder.NewSnapshotManifest(builder.PublishRequest{
 		IndexName:  "delete-only-test",
 		Generation: 2,
 		Fields:     fields,
@@ -460,7 +460,7 @@ func TestFullIndexBuilderFailSkipContinues(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Build failed: %v", err)
 	}
-	m, err := builder.NewSnapshotManifest(builder.SnapshotManifestRequest{
+	m, err := builder.NewSnapshotManifest(builder.PublishRequest{
 		IndexName:  "failskip-test",
 		Generation: 1,
 		Fields:     artifactFields(),
@@ -637,7 +637,7 @@ func TestDeltaIndexBuilderFailSkipAndFailFastAtAddMutation(t *testing.T) {
 		if deltaDesc.ChangedDocCount != 2 {
 			t.Fatalf("expected 2 changed docs (1, 5), got %d", deltaDesc.ChangedDocCount)
 		}
-		m, err := builder.NewSnapshotManifest(builder.SnapshotManifestRequest{
+		m, err := builder.NewSnapshotManifest(builder.PublishRequest{
 			IndexName: "delta-failskip", Generation: 2, Fields: fields,
 			Full: full, Deltas: []manifest.DeltaIndexDescriptor{deltaDesc},
 		})
@@ -703,7 +703,7 @@ func TestOpenIndexMultipleDeltasDeleteThenRecreate(t *testing.T) {
 		{DocID: 7, Version: 2, Op: builder.MutationUpsert, Document: core.NewDocument(7).AddConjunction(core.NewConjunction().In("a", 2))},
 	})
 
-	m, err := builder.NewSnapshotManifest(builder.SnapshotManifestRequest{
+	m, err := builder.NewSnapshotManifest(builder.PublishRequest{
 		IndexName:  "multi-delta-test",
 		Generation: 3,
 		Fields:     fields,

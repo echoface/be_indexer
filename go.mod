@@ -1,4 +1,4 @@
-module github.com/echoface/be_indexer
+module github.com/echoface/be_indexer/v2
 
 go 1.24.0
 

@@ -9,27 +9,26 @@
 
 ---
 
-## 1. 选型：三条扩展路径
+## 1. 选型：两条扩展路径
 
 | 扩展路径 | 需要实现的接口 | 物理块 / 容器 | 适用场景 | 仓库参考 |
 | :--- | :--- | :--- | :--- | :--- |
-| **路径 A：值分词器** | `parser.ValueTokenizer` + `RegisterValueTokenizer` | 复用 `default` / `mph_dict` / `fst_dict` | 把领域值映射为单个或多个精确字符串 term | `parser/number_tokenizer.go` |
-| **路径 B：内置或自定义编码器** | `parser.PredicateEncoder`（可选 `AssignmentAppender` / `ExplainDetailFormatter`）+ `RegisterPredicateEncoder` | 复用 `default` / `mph_dict` / `fst_dict` | 构建侧展开与查询侧前缀/集合展开不对称（如 Geo 覆盖网格、层级类目） | [container/geo/encoder.go](../../container/geo/encoder.go) |
-| **路径 C：自定义索引容器** | `segment.IndexBuilder` + `IndexReader` + `IndexValidator` + `RecordMatcher` + `RegisterIndex` | 写入独立 block（块 `kind` 须等于注册的 `IndexType`） | 自定义检索数据结构（前缀树、区间树、特殊近似结构），但Posting 存储仍复用 `FlatPostingList` / `Block128` | [examples/custom_container/example.go](../../examples/custom_container/example.go) |
+| **路径 A：内置或自定义编码器** | `parser.PredicateEncoder`（可选 `AssignmentAppender` / `ExplainDetailFormatter`）+ `RegisterPredicateEncoder` | 复用 `default` / `mph_dict` / `fst_dict` | 领域值映射到精确词项、或构建侧展开与查询侧前缀/集合展开不对称（如 `number`、Geo 覆盖网格、层级类目） | [parser/encoder.go](../../parser/encoder.go)、[container/geo/encoder.go](../../container/geo/encoder.go) |
+| **路径 B：自定义索引容器** | `segment.IndexBuilder` + `IndexReader` + `IndexValidator` + `RecordMatcher` + `RegisterIndex` | 写入独立 block（块 `kind` 须等于注册的 `IndexType`） | 自定义检索数据结构（前缀树、区间树、特殊近似结构），但 Posting 存储仍复用 `FlatPostingList` / `Block128` | [examples/custom_container/example.go](../../examples/custom_container/example.go) |
 
 > [!TIP]
-> 只要约束可以归约为有限字符串集合匹配（包括 Geo 网格覆盖、简单多版本号前缀集合），优先选**路径 B**，直接复用经过充分测试的 `FlatDict`、`Raw`/`Block128` 倒排存储与 `segment.ExactTermMatcher`。仅当查询无法仅靠词典查表完成（例如前缀归并、区间刺穿、专用 Trie）时才需实现**路径 C**。
+> 只要约束可以归约为有限字符串集合匹配（包括精确整数、Geo 网格覆盖、简单多版本号前缀集合），优先选**路径 A**，直接复用经过充分测试的 `FlatDict`、`Raw`/`Block128` 倒排存储与 `segment.ExactTermMatcher`。仅当查询无法仅靠词典查表完成（例如前缀归并、区间刺穿、专用 Trie）时才需实现**路径 B**。
 
 ---
 
 ## 2. 内置 Geo 半径检索（`container/geo` / `proximitygeo`）
 
-`proximitygeo` 已内置在主模块 `github.com/echoface/be_indexer/container/geo` 中（路径 B 的标准范例），无需额外子模块，只需导入即可在 `Schema` 中启用：
+`proximitygeo` 已内置在主模块 `github.com/echoface/be_indexer/v2/container/geo` 中（路径 A 的标准范例），无需额外子模块，只需导入即可在 `Schema` 中启用：
 
 ```go
 import (
-	"github.com/echoface/be_indexer"
-	"github.com/echoface/be_indexer/container/geo"
+	"github.com/echoface/be_indexer/v2"
+	"github.com/echoface/be_indexer/v2/container/geo"
 )
 
 schema := be_indexer.Schema{
@@ -62,7 +61,7 @@ assigns := be_indexer.Assignments{
 
 ---
 
-## 3. 从零编写自定义容器（路径 C 清单）
+## 3. 从零编写自定义容器（路径 B 清单）
 
 以 [examples/custom_container/example.go](../../examples/custom_container/example.go) 为模板，一个生产可用的自定义容器需要完成以下 7 项实现与自检：
 

@@ -1,6 +1,6 @@
 package be_indexer
 
-import "github.com/echoface/be_indexer/segment"
+import "github.com/echoface/be_indexer/v2/segment"
 
 type (
 	SegmentReader          = segment.SegmentReader

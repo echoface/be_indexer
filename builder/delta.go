@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"sort"
 
-	"github.com/echoface/be_indexer/core"
+	"github.com/echoface/be_indexer/v2/core"
 )
 
 // MutationOp describes the final operation for a changed document.

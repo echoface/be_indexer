@@ -25,9 +25,9 @@ import (
 	"github.com/echoface/proximityhash"
 	"github.com/mmcloughlin/geohash"
 
-	"github.com/echoface/be_indexer/core"
-	"github.com/echoface/be_indexer/internal/util"
-	"github.com/echoface/be_indexer/parser"
+	"github.com/echoface/be_indexer/v2/core"
+	"github.com/echoface/be_indexer/v2/internal/util"
+	"github.com/echoface/be_indexer/v2/parser"
 )
 
 // EncoderName is the predicate encoder name registered under this package.

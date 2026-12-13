@@ -8,10 +8,10 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/echoface/be_indexer/core"
-	"github.com/echoface/be_indexer/engine"
-	"github.com/echoface/be_indexer/manifest"
-	"github.com/echoface/be_indexer/segment"
+	"github.com/echoface/be_indexer/v2/core"
+	"github.com/echoface/be_indexer/v2/engine"
+	"github.com/echoface/be_indexer/v2/manifest"
+	"github.com/echoface/be_indexer/v2/segment"
 )
 
 // SegmentLoadMode selects both segment storage and integrity verification.
@@ -197,7 +197,7 @@ func loadDeltas(ctx context.Context, root string, fields core.Schema, deltas []m
 				return nil, nil, nil, err
 			}
 			if laterChangedDocs.Cardinality() > 0 {
-				deltaEngine.SetDocVisibilityMask(core.NewDocVisibilityMaskFromBitmap(laterChangedDocs))
+				deltaEngine.SetHiddenDocs(laterChangedDocs.Clone())
 			}
 			deltaEngines = append(deltaEngines, deltaEngine)
 		}

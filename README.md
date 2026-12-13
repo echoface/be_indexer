@@ -70,8 +70,12 @@ flowchart LR
 
 ## Quick Start
 
+```bash
+go get github.com/echoface/be_indexer/v2
+```
+
 ```go
-import "github.com/echoface/be_indexer"
+import "github.com/echoface/be_indexer/v2"
 
 // 1. Define fields
 fields := be_indexer.Schema{
@@ -235,11 +239,11 @@ Galloping uses a current-entry fast path and exponential probing before binary s
 | Stride 16 | 167 μs | 58 μs | **2.9×** |
 | Jump 64 | 1.73 μs | 1.66 μs | ≈equal |
 
-该优化同时用于 `SliceIterator`（wildcard）和 `flatPostingCursor`（mmap posting）。`SkipTo` 循环本身不分配；完整查询仍允许为编码、游标组合和结果所有权进行受控分配，以端到端吞吐和延迟为最终指标。
+该优化（`core.GallopEntryID`）同时用于池化的 `FlatPostingCursor`（含 wildcard 与 Raw mmap posting）、`PackedPostingCursor`（Block128）以及内存 `SliceIterator`。`SkipTo` 循环本身不分配；完整查询仍允许为编码、游标组合和结果所有权进行受控分配，以端到端吞吐和延迟为最终指标。
 
 ### Zero-Copy Wildcards
 
-Wildcards (K=0 conjunctions) are embedded in each segment as a `__wildcards` block. On aligned little-endian input, the reader borrows them via `unsafe.Slice`; other hosts/alignments decode into owned storage. At query time, per-segment `SliceIterator`s are grouped into a single `FieldCursor` whose internal heap performs **lazy K-way merge**, eliminating the need for a load-time merge step entirely.
+Wildcards (K=0 conjunctions) are embedded in each segment as a `__wildcards` block. On aligned little-endian input, the reader borrows them via `unsafe.Slice`; other hosts/alignments decode into owned storage. At query time, per-segment pooled `FlatPostingCursor`s are grouped into a single `FieldCursor` whose internal heap performs **lazy K-way merge**, eliminating the need for a load-time merge step entirely.
 
 ```mermaid
 flowchart LR
@@ -248,7 +252,7 @@ flowchart LR
         L2 --> L3["SegmentReader.Wildcards()\nreturns view, no defensive copy"]
     end
     subgraph Query["Query (hot path)"]
-        Q1["initCursors:\nper-segment SliceIterator"] --> Q2[Wrap in single FieldCursor]
+        Q1["initCursors:\nper-segment FlatPostingCursor"] --> Q2[Wrap in single FieldCursor]
         Q2 -.-> Q2a["internal heap does\nlazy K-way merge"]
     end
     subgraph Merge["matchConjunctions"]
@@ -372,7 +376,7 @@ Tokenizers convert typed values to string terms for the inverted index. The `Fie
 | `ac_matcher` | pattern strings / query text | AC automaton refs | `"ac_matcher"` |
 | [`proximitygeo`](docs/architecture/indexes/proximitygeo.md) | `geo.GeoParam` / `geo.GeoQuery` (`container/geo`, built-in) | geohash covering cells (default container) | `"proximitygeo"` |
 
-Custom tokenizers implement `parser.ValueTokenizer` and register via `parser.RegisterValueTokenizer`; custom predicate encoders implement `parser.PredicateEncoder` and register via `parser.RegisterPredicateEncoder`.
+Custom predicate encoders implement `parser.PredicateEncoder` (optionally `parser.AssignmentAppender` for zero-alloc query encoding and `parser.ExplainDetailFormatter` for rich explain output) and register via `parser.RegisterPredicateEncoder`.
 
 ---
 

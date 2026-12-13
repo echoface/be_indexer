@@ -5,7 +5,7 @@
 Define which fields to index and how values are tokenized:
 
 ```go
-import "github.com/echoface/be_indexer"
+import "github.com/echoface/be_indexer/v2"
 
 fields := be_indexer.Schema{
     "age":  {IndexType: be_indexer.IndexNameExtendRange, Encoder: be_indexer.IndexNameExtendRange},

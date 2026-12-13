@@ -3,7 +3,7 @@ package core_test
 import (
 	"testing"
 
-	"github.com/echoface/be_indexer/core"
+	"github.com/echoface/be_indexer/v2/core"
 )
 
 func TestConjIDEncodingBounds(t *testing.T) {

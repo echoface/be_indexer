@@ -1,6 +1,6 @@
 # be_indexer API 参考
 
-业务接入优先使用最小稳定的根包 `github.com/echoface/be_indexer`（L1）；容器与存储扩展直接使用 `core`、`parser`、`segment`、`manifest`（L2）；`internal/*`（L3）仅供仓库内部使用，不承诺外部兼容性。完整声明以 `go doc github.com/echoface/be_indexer` 为准。
+业务接入优先使用最小稳定的根包 `github.com/echoface/be_indexer/v2`（L1）；容器与存储扩展直接使用 `core`、`parser`、`segment`、`manifest`（L2）；`internal/*`（L3）仅供仓库内部使用，不承诺外部兼容性。完整声明以 `go doc github.com/echoface/be_indexer/v2` 为准。
 
 ## API 分组
 
@@ -92,7 +92,7 @@ type PredicateEncoder interface {
 
 `EncodeConstraint` 把一个约束转换为一个或多个容器记录，例如 `city in ["bj", "sh"]` 产生两个 term 记录。构建器将 `EncodedRecord.Record` 与该约束的 EntryID 传给 `IndexBuilder.AddRecord`。`EncodeAssignment` 把查询中一个字段的值转换为容器查询参数，由 `IndexReader.MatchQuery` 返回倒排游标。编码器在 Schema 编译后复用，`EncodeAssignment` 必须支持并发调用。
 
-`NumberTokenizer` 把数值或数值列表转换为精确十进制整数 term（仅接受精确十进制字符串、可选 `.0+` 后缀与精确可表示的整数/浮点数：`|float64| <= 2^53-1`、`float32` `<= 2^24-1`，拒绝静默截断、科学计数法及超限精度损失；从 JSON 反序列化 `Assignments` 时应使用 `json.Decoder.UseNumber()`）。数值区间使用 `RangeEncoder`；空间半径编码器内置于 [`container/geo`](../../container/geo/encoder.go)（`proximitygeo`）。
+`NumberEncoder`（`"number"`）把数值或数值列表转换为精确十进制整数 term（仅接受精确十进制字符串、可选 `.0+` 后缀与精确可表示的整数/浮点数：`|float64| <= 2^53-1`、`float32` `<= 2^24-1`，拒绝静默截断、科学计数法及超限精度损失；从 JSON 反序列化 `Assignments` 时应使用 `json.Decoder.UseNumber()`）。数值区间使用 `RangeEncoder`；空间半径编码器内置于 [`container/geo`](../../container/geo/encoder.go)（`proximitygeo`）。
 
 自定义容器/编码器扩展与 `ExplainDocument` 接入说明见 [扩展指南](extensions.md)、[`examples/custom_container`](../../examples/custom_container/example.go) 及 [`examples/extensions`](../../examples/extensions/main.go)；可通过 `parser.ExplainDetailFormatter` 扩展 `ExplainDocument` 明细文本，并通过 `segment.ValidatePostingRef` 简化跨块引用校验。
 
@@ -151,9 +151,9 @@ owned := result.Clone()       // 需要长期保留时复制
 
 查询错误处理默认为 **fail-fast**：已知字段的 `EncodeAssignment` 失败以及任何容器 `MatchQuery` / `MatchRecord` 错误（配置不匹配、块损坏等）都会立即终止查询并返回错误；未知字段始终忽略，缺字段/`nil`/空切片按标准缺失语义处理。仅当明确需要容忍脏请求载荷并自担风险时，才使用 `WithSkipInvalidFields()`（诊断对应 `WithExplainSkipInvalidFields(true)`）跳过 `EncodeAssignment` 失败的字段——该字段会按“缺失”处理（抑制 Include 并**绕过该字段 Exclude**），并在实现 `FieldErrorObserver` 时通过 `OnFieldError` 上报；容器 `MatchQuery` 错误永远不会跳过。`OnConjunctionMatch` 是各层的 Conjunction 诊断事件，不等于最终去重、合并后的结果数。
 
-Engine 可并发查询；`SetDocVisibilityMask` 及其 mask 必须在发布引擎前配置完成，不可与查询并发修改。`SetScoreSource` 支持原子替换不可变分数快照。
+Engine 可并发查询；`SetHiddenDocs(hidden *BitmapDocSet)` 及其隐藏文档集合必须在发布引擎前配置完成，不可与查询并发修改。`SetScoreSource` 支持原子替换不可变分数快照。
 
-`NewDocVisibilityMask()` 创建全部可见的过滤器；`Hide(docID)` 使该 ID 在使用此 mask 的引擎或 collector 中不可见，`IsVisible(docID)` 查询过滤状态。它不检查文档是否存在，也不修改索引文件。例如较新 delta 更新了 DocID=7，loader 会在较旧 delta 的 mask 中隐藏 7，使查询使用新版本。业务用 `OpenIndex`/`NewIndexHolder` 时由 loader 配置；手动组装引擎时由调用方配置。collector 的 `Reset()` 会清除 mask，复用时需在 Reset 后重新设置。
+`NewBitmapDocSet(ids...)` 可构造隐藏文档集合传给 `Engine.SetHiddenDocs`，使集合中的 DocID 在该引擎中不可见（不检查文档是否存在，也不修改索引文件）。例如较新 delta 更新了 DocID=7，loader 会在较旧 delta 的隐藏集合中加入 7，使查询使用新版本。业务用 `OpenIndex`/`NewIndexHolder` 时由 loader 自动配置；手动组装引擎时由调用方配置。
 
 底层 `FieldCursor.Current()` 与 `PostingIterator.Current()` 都返回当前 EntryID，耗尽时返回 `EndEntryID`，可用 `IsEnd()` 判断。`EntryID.ConjID()` 读取所属子句 ID；`FieldCursors.RemoveExhausted()` 移除排序后末尾的耗尽游标，调用前必须完成排序。
 

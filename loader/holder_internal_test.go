@@ -5,8 +5,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/echoface/be_indexer/engine"
-	"github.com/echoface/be_indexer/manifest"
+	"github.com/echoface/be_indexer/v2/engine"
+	"github.com/echoface/be_indexer/v2/manifest"
 )
 
 // newTestHolder builds a Holder wired to a fixed sequence of snapshots without

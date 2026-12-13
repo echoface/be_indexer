@@ -1,6 +1,6 @@
 package be_indexer
 
-import "github.com/echoface/be_indexer/core"
+import "github.com/echoface/be_indexer/v2/core"
 
 type (
 	TopKCollector    = core.TopKCollector

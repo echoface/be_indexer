@@ -13,7 +13,7 @@ import (
 	"testing"
 	"unsafe"
 
-	"github.com/echoface/be_indexer/core"
+	"github.com/echoface/be_indexer/v2/core"
 	. "github.com/smartystreets/goconvey/convey"
 )
 
@@ -201,8 +201,7 @@ func TestBlockWriterRejectsDuplicateAndOpenStream(t *testing.T) {
 	buf := new(bytes.Buffer)
 	var off uint64
 	idx := map[string]BlockDef{}
-	sums := map[string]string{}
-	bw := newSegmentBlockWriter("tag", buf, &off, idx, sums)
+	bw := newSegmentBlockWriter("tag", buf, &off, idx)
 	s1, err := bw.OpenBlock("dict")
 	if err != nil {
 		t.Fatal(err)

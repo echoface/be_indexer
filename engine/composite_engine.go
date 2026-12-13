@@ -1,8 +1,8 @@
 package engine
 
 import (
-	"github.com/echoface/be_indexer/core"
-	"github.com/echoface/be_indexer/internal/scoreprune"
+	"github.com/echoface/be_indexer/v2/core"
+	"github.com/echoface/be_indexer/v2/internal/scoreprune"
 )
 
 // IndexSnapshot is an immutable serving view composed from a long-window full
@@ -70,82 +70,12 @@ func (s *IndexSnapshot) primaryFields() map[core.FieldName]*runtimeField {
 // Retrieve returns matched DocIDs as a BitmapDocSet for assignments.
 // Assignments are encoded once and shared across Full and all Delta engines.
 func (e *CompositeEngine) Retrieve(queries core.Assignments, opts ...core.QueryOption) (*core.BitmapDocSet, error) {
-	if e == nil || e.snapshot == nil {
-		return core.NewBitmapDocSet(), nil
-	}
-	s := e.snapshot
-	primaryFields := s.primaryFields()
-	if primaryFields == nil {
-		return core.NewBitmapDocSet(), nil
-	}
-
-	ctx := core.NewRetrieveCtx(queries, opts...)
-	if ctx.Collector != nil {
-		return nil, core.ErrDuplicateResultCollector
-	}
-	if ctx.Ctx != nil {
-		if err := ctx.Ctx.Err(); err != nil {
-			return nil, err
-		}
-	}
-
-	scratch := pickScratch()
-	defer scratch.release()
-
-	encoded, err := encodeAssignmentsWithFields(&ctx, primaryFields, queries, scratch)
-	if err != nil {
+	collector := core.PickCollector()
+	defer core.PutCollector(collector)
+	if err := e.RetrieveWithCollector(queries, collector, opts...); err != nil {
 		return nil, err
 	}
-	// Clear runtime pointers so each layer resolves its own segment handles.
-	for i := range encoded {
-		encoded[i].runtime = nil
-	}
-
-	var fullSet *core.BitmapDocSet
-	if s.FullEngine != nil {
-		c := core.PickCollector()
-		ctx.Collector = c
-		err := s.FullEngine.retrieveEncoded(&ctx, encoded, scratch)
-		if err != nil {
-			core.PutCollector(c)
-			return nil, err
-		}
-		fullSet = c.Bitmap().Clone()
-		core.PutCollector(c)
-	} else {
-		fullSet = core.NewBitmapDocSet()
-	}
-
-	var deltaSet *core.BitmapDocSet
-	for _, deltaEngine := range s.DeltaEngines {
-		if deltaEngine == nil {
-			continue
-		}
-		c := core.PickCollector()
-		ctx.Collector = c
-		err := deltaEngine.retrieveEncoded(&ctx, encoded, scratch)
-		if err != nil {
-			core.PutCollector(c)
-			return nil, err
-		}
-		res := c.Bitmap().Clone()
-		core.PutCollector(c)
-		if deltaSet == nil {
-			deltaSet = res
-		} else {
-			deltaSet.Or(res)
-		}
-	}
-
-	if s.ChangedDocs.Cardinality() > 0 {
-		fullSet.AndNot(s.ChangedDocs)
-	}
-	if s.DeletedDocs.Cardinality() > 0 {
-		deltaSet.AndNot(s.DeletedDocs)
-	}
-
-	fullSet.Or(deltaSet)
-	return fullSet, nil
+	return collector.Bitmap().Clone(), nil
 }
 
 // RetrieveWithCollector streams visible full+delta matches through one shared

@@ -5,11 +5,11 @@ import (
 	"sort"
 	"testing"
 
-	"github.com/echoface/be_indexer/builder"
-	"github.com/echoface/be_indexer/core"
-	"github.com/echoface/be_indexer/engine"
-	"github.com/echoface/be_indexer/internal/oracletest"
-	"github.com/echoface/be_indexer/segment"
+	"github.com/echoface/be_indexer/v2/builder"
+	"github.com/echoface/be_indexer/v2/core"
+	"github.com/echoface/be_indexer/v2/engine"
+	"github.com/echoface/be_indexer/v2/internal/oracletest"
+	"github.com/echoface/be_indexer/v2/segment"
 )
 
 func oracleFields() core.Schema {

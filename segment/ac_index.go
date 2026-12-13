@@ -6,7 +6,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/echoface/be_indexer/core"
+	"github.com/echoface/be_indexer/v2/core"
 )
 
 type ACIndex struct {

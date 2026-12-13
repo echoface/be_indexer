@@ -7,8 +7,8 @@ import (
 
 	"github.com/blevesearch/vellum"
 
-	"github.com/echoface/be_indexer/core"
-	"github.com/echoface/be_indexer/segment"
+	"github.com/echoface/be_indexer/v2/core"
+	"github.com/echoface/be_indexer/v2/segment"
 )
 
 func newBuilderFactory(env segment.BuilderEnv) segment.IndexBuilder {
@@ -45,7 +45,7 @@ func NewFSTBuilder(env segment.BuilderEnv) *FSTBuilder {
 }
 
 // AddRecord accumulates a term → entries mapping via the merger. The record
-// must be a string or []byte term (produced by the default ExactTermEncoder).
+// must be a string or []byte term (produced by the default DefaultEncoder).
 func (b *FSTBuilder) AddRecord(record any, entries []core.EntryID) error {
 	term, ok := record.(string)
 	if !ok {

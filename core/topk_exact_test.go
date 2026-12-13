@@ -60,11 +60,14 @@ func TestTopKExactRanking(t *testing.T) {
 
 func TestTopKCollectionAllocations(t *testing.T) {
 	Convey("append, first heapify, replacement and reuse allocate nothing", t, func() {
+		ids := make([]DocID, 4096)
 		values := make([]float64, 4096)
 		for i := range values {
+			ids[i] = DocID(i - 2048)
 			values[i] = float64(i)
 		}
-		src := NewDenseScoreTable(-2048, values)
+		src, err := NewScoreTable(ids, values)
+		So(err, ShouldBeNil)
 		for _, limit := range []int{1, 31, 4096, 8192} {
 			c := NewTopKCollector(limit, src)
 			allocations := testing.AllocsPerRun(20, func() {
@@ -161,27 +164,24 @@ func TestTopKFirstFullThreshold(t *testing.T) {
 }
 
 func TestScoreTableSignedAndOwnership(t *testing.T) {
-	Convey("score snapshots own inputs and roaring ranks signed IDs correctly", t, func() {
+	Convey("score snapshots own inputs and handle signed IDs cleanly", t, func() {
 		ids := []DocID{-10, -1, 0, 3}
 		values := []float64{10, 1, 0, 3}
-		roaring, err := NewRoaringScoreTable(ids, values)
-		So(err, ShouldBeNil)
 		blocks, err := NewScoreTable(ids, values)
 		So(err, ShouldBeNil)
-		dense := NewDenseScoreTable(-10, values)
+		dense, err := NewScoreTable([]DocID{-10, -9, -8, -7}, values)
+		So(err, ShouldBeNil)
 		ids[0] = 100
 		values[0] = 999
-		for _, src := range []ScoreSource{roaring, blocks, dense} {
+		for _, src := range []ScoreSource{blocks, dense} {
 			v, ok := src.Score(-10)
 			So(ok, ShouldBeTrue)
 			So(v, ShouldEqual, 10)
 		}
-		for _, src := range []ScoreSource{roaring, blocks} {
-			for _, id := range []DocID{-1, 0, 3} {
-				v, ok := src.Score(id)
-				So(ok, ShouldBeTrue)
-				So(v, ShouldEqual, math.Abs(float64(id)))
-			}
+		for _, id := range []DocID{-1, 0, 3} {
+			v, ok := blocks.Score(id)
+			So(ok, ShouldBeTrue)
+			So(v, ShouldEqual, math.Abs(float64(id)))
 		}
 		_, err = NewScoreTable([]DocID{1, 1}, []float64{1, 2})
 		So(err, ShouldNotBeNil)
@@ -189,13 +189,6 @@ func TestScoreTableSignedAndOwnership(t *testing.T) {
 		So(err, ShouldNotBeNil)
 		_, err = NewScoreTable([]DocID{1}, nil)
 		So(err, ShouldNotBeNil)
-
-		nearMax := NewDenseScoreTable(math.MaxInt64-1, []float64{11, 22, 33})
-		v, ok := nearMax.Score(math.MaxInt64 - 1)
-		So(ok, ShouldBeTrue)
-		So(v, ShouldEqual, 11)
-		_, ok = nearMax.Score(math.MaxInt64 - 2)
-		So(ok, ShouldBeFalse)
 	})
 }
 

@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"sort"
 
-	"github.com/echoface/be_indexer/core"
-	"github.com/echoface/be_indexer/parser"
+	"github.com/echoface/be_indexer/v2/core"
+	"github.com/echoface/be_indexer/v2/parser"
 )
 
 // EvaluateDocument evaluates a DNF document with the same current production

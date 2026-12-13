@@ -5,8 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/echoface/be_indexer/core"
-	"github.com/echoface/be_indexer/loader"
+	"github.com/echoface/be_indexer/v2/core"
+	"github.com/echoface/be_indexer/v2/loader"
 	. "github.com/smartystreets/goconvey/convey"
 )
 
@@ -31,7 +31,8 @@ func TestHolderTopKScoreRefreshAndReload(t *testing.T) {
 		result, err = holder.RetrieveTopK(core.Assignments{"a": 2}, 1, nil)
 		So(err, ShouldBeNil)
 		So(result, ShouldResemble, []core.ScoredDoc{{DocID: 1, Score: 99}})
-		override := core.NewDenseScoreTable(1, []float64{-2})
+		override, err := core.NewScoreTable([]core.DocID{1}, []float64{-2})
+		So(err, ShouldBeNil)
 		result, err = holder.RetrieveTopK(core.Assignments{"a": 2}, 1, override)
 		So(err, ShouldBeNil)
 		So(result, ShouldResemble, []core.ScoredDoc{{DocID: 1, Score: -2}})

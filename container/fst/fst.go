@@ -3,7 +3,7 @@
 // dictionary for exact-term fields.
 //
 // Users opt in per-field via FieldOption{IndexType: "fst_dict"}.
-// No custom encoder is needed — the default ExactTermEncoder handles value
+// No custom encoder is needed — the default DefaultEncoder handles value
 // encoding, and the engine routes queries through the fst container when the
 // field's IndexType is "fst_dict".
 //
@@ -30,7 +30,7 @@
 package fst
 
 import (
-	"github.com/echoface/be_indexer/segment"
+	"github.com/echoface/be_indexer/v2/segment"
 )
 
 // IndexName is the value used in FieldOption.IndexType to select this container.

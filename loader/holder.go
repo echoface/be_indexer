@@ -9,9 +9,9 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/echoface/be_indexer/core"
-	"github.com/echoface/be_indexer/engine"
-	"github.com/echoface/be_indexer/manifest"
+	"github.com/echoface/be_indexer/v2/core"
+	"github.com/echoface/be_indexer/v2/engine"
+	"github.com/echoface/be_indexer/v2/manifest"
 )
 
 // ErrHolderClosed is returned by Holder methods after Close().

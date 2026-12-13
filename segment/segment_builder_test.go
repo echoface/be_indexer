@@ -8,7 +8,7 @@ import (
 	"sort"
 	"testing"
 
-	"github.com/echoface/be_indexer/core"
+	"github.com/echoface/be_indexer/v2/core"
 )
 
 func mkE(k int, id core.DocID) core.EntryID {
@@ -227,15 +227,14 @@ func TestSegmentBuilderSpillMatchesInMemoryWildcards(t *testing.T) {
 }
 
 // TestSegmentBuilderWildcardStreamingMatchesBuffered proves the streamed
-// wildcard-block-file path (SetWildcardsBlockFile → copyFromFile, no
-// io.ReadAll) produces a byte-identical segment to the in-memory SetWildcards
-// path. This guards the §4.2.2 streaming change against framing/checksum drift.
+// wildcard-writer path (SetWildcardsWriter) produces a byte-identical segment
+// to the in-memory SetWildcards path.
 func TestSegmentBuilderWildcardStreamingMatchesBuffered(t *testing.T) {
 	wildcards := core.Entries{10, 30, 50, 70}
 	sorted := append(core.Entries(nil), wildcards...)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i] < sorted[j] })
 
-	build := func(useBlockFile bool) []byte {
+	build := func(useWriter bool) []byte {
 		buf := new(bytes.Buffer)
 		tmp := t.TempDir()
 		b := mustSegmentBuilder(t, buf, SegmentBuilderOptions{MaxBufferBytes: 64, TmpDir: tmp})
@@ -246,13 +245,12 @@ func TestSegmentBuilderWildcardStreamingMatchesBuffered(t *testing.T) {
 		if err := b.AddRecord("a", "1", []core.EntryID{mkE(1, 20)}); err != nil {
 			t.Fatal(err)
 		}
-		if useBlockFile {
-			// The sidecar on-disk format equals encodeEntriesBlock (sorted).
-			sidecar := filepath.Join(tmp, "wildcards.bin")
-			if err := os.WriteFile(sidecar, encodeEntriesBlock(sorted), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			b.SetWildcardsBlockFile(sidecar)
+		if useWriter {
+			payload := encodeEntriesBlock(sorted)
+			b.SetWildcardsWriter(func(w io.Writer) error {
+				_, err := w.Write(payload)
+				return err
+			})
 		} else {
 			b.SetWildcards(wildcards)
 		}

@@ -7,7 +7,7 @@ import (
 	"sort"
 	"testing"
 
-	"github.com/echoface/be_indexer/core"
+	"github.com/echoface/be_indexer/v2/core"
 )
 
 // bruteStab returns the set of EntryIDs whose interval contains q, the ground

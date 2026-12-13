@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"math/bits"
 
-	"github.com/echoface/be_indexer/core"
+	"github.com/echoface/be_indexer/v2/core"
 )
 
 // PostingEncoding selects the physical encoding for posting lists written during
@@ -785,7 +785,7 @@ func (c *PackedPostingCursor) SkipTo(target core.EntryID) core.EntryID {
 			return c.buf[c.curIdx]
 		}
 		if target <= c.buf[c.curLen-1] {
-			c.curIdx = gallopEntryID(c.buf[:c.curLen], c.curIdx+1, target)
+			c.curIdx = core.GallopEntryID(c.buf[:c.curLen], c.curIdx+1, target)
 			return c.buf[c.curIdx]
 		}
 		c.curBlock++
@@ -797,7 +797,7 @@ func (c *PackedPostingCursor) SkipTo(target core.EntryID) core.EntryID {
 
 	// Skip directly over whole blocks via the zero-copy Skip Table without decoding them.
 	if c.blockMax[c.curBlock] < target {
-		nextBlock := gallopEntryID(c.blockMax, c.curBlock+1, target)
+		nextBlock := core.GallopEntryID(c.blockMax, c.curBlock+1, target)
 		if nextBlock >= nb {
 			c.curBlock = nb
 			return core.EndEntryID
@@ -819,7 +819,7 @@ func (c *PackedPostingCursor) SkipTo(target core.EntryID) core.EntryID {
 			return c.buf[0]
 		}
 		if target <= c.buf[c.curLen-1] {
-			c.curIdx = gallopEntryID(c.buf[:c.curLen], 1, target)
+			c.curIdx = core.GallopEntryID(c.buf[:c.curLen], 1, target)
 			return c.buf[c.curIdx]
 		}
 		c.curBlock++
@@ -830,36 +830,4 @@ func (c *PackedPostingCursor) SkipTo(target core.EntryID) core.EntryID {
 
 func (c *PackedPostingCursor) ReachEnd() bool {
 	return c.curBlock >= len(c.blockMax)
-}
-
-// gallopEntryID returns the smallest index in [start, len(data)] with data[idx] >= target.
-func gallopEntryID(data []core.EntryID, start int, target core.EntryID) int {
-	n := len(data)
-	if start >= n {
-		return n
-	}
-	if data[start] >= target {
-		return start
-	}
-	lo := start + 1
-	step := 1
-	hi := start + step
-	for hi < n && data[hi] < target {
-		lo = hi + 1
-		step <<= 1
-		hi = start + step
-	}
-	if hi >= n {
-		hi = n - 1
-	}
-	left, right := lo, hi+1
-	for left < right {
-		mid := int(uint(left+right) >> 1)
-		if data[mid] < target {
-			left = mid + 1
-		} else {
-			right = mid
-		}
-	}
-	return left
 }

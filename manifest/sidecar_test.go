@@ -3,8 +3,8 @@ package manifest_test
 import (
 	"testing"
 
-	"github.com/echoface/be_indexer/core"
-	"github.com/echoface/be_indexer/manifest"
+	"github.com/echoface/be_indexer/v2/core"
+	"github.com/echoface/be_indexer/v2/manifest"
 )
 
 func TestDocIDsSidecarRoundTrip(t *testing.T) {

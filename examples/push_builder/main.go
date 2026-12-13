@@ -23,8 +23,8 @@ import (
 	"strconv"
 	"strings"
 
-	be "github.com/echoface/be_indexer"
-	"github.com/echoface/be_indexer/manifest"
+	be "github.com/echoface/be_indexer/v2"
+	"github.com/echoface/be_indexer/v2/manifest"
 )
 
 func fields() be.Schema {

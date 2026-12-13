@@ -5,7 +5,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/echoface/be_indexer/core"
+	"github.com/echoface/be_indexer/v2/core"
 )
 
 // bufferedOnlyWriter wraps a BlockWriter but deliberately does NOT expose
@@ -42,14 +42,13 @@ type capturedRef struct {
 }
 
 // runWritePostings drives WritePostings against a fresh segmentBlockWriter and
-// returns the raw framed bytes, the block index, checksums, and the ref stream.
-func runWritePostings(t *testing.T, bw BlockWriter, wrap func(BlockWriter) BlockWriter) ([]byte, map[string]BlockDef, map[string]string, []capturedRef) {
+// returns the raw framed bytes, the block index (including checksums), and the ref stream.
+func runWritePostings(t *testing.T, bw BlockWriter, wrap func(BlockWriter) BlockWriter) ([]byte, map[string]BlockDef, []capturedRef) {
 	t.Helper()
 	buf := &bytes.Buffer{}
 	var off uint64
 	blockIndex := map[string]BlockDef{}
-	checksums := map[string]string{}
-	sbw := newSegmentBlockWriter("f", buf, &off, blockIndex, checksums)
+	sbw := newSegmentBlockWriter("f", buf, &off, blockIndex)
 
 	var target BlockWriter = sbw
 	if wrap != nil {
@@ -67,15 +66,15 @@ func runWritePostings(t *testing.T, bw BlockWriter, wrap func(BlockWriter) Block
 	}); err != nil {
 		t.Fatal(err)
 	}
-	return buf.Bytes(), blockIndex, checksums, refs
+	return buf.Bytes(), blockIndex, refs
 }
 
 // TestWritePostings_StreamVsBufferedByteEquivalence proves the streaming
 // OpenBlock path and the buffered WriteBlock fallback emit byte-identical
 // segment output, checksums, block index, and PostingRef streams.
 func TestWritePostings_StreamVsBufferedByteEquivalence(t *testing.T) {
-	streamBytes, streamIdx, streamSum, streamRefs := runWritePostings(t, nil, nil)
-	bufBytes, bufIdx, bufSum, bufRefs := runWritePostings(t, nil, func(bw BlockWriter) BlockWriter {
+	streamBytes, streamIdx, streamRefs := runWritePostings(t, nil, nil)
+	bufBytes, bufIdx, bufRefs := runWritePostings(t, nil, func(bw BlockWriter) BlockWriter {
 		return bufferedOnlyWriter{inner: bw}
 	})
 
@@ -85,27 +84,24 @@ func TestWritePostings_StreamVsBufferedByteEquivalence(t *testing.T) {
 	if !reflect.DeepEqual(streamIdx, bufIdx) {
 		t.Fatalf("block index differs:\n stream=%v\n buffered=%v", streamIdx, bufIdx)
 	}
-	if !reflect.DeepEqual(streamSum, bufSum) {
-		t.Fatalf("checksums differ:\n stream=%v\n buffered=%v", streamSum, bufSum)
-	}
 	if !reflect.DeepEqual(streamRefs, bufRefs) {
 		t.Fatalf("ref stream differs:\n stream=%v\n buffered=%v", streamRefs, bufRefs)
 	}
 
-	// Sanity: exactly one postings block was registered and it is non-empty.
+	// Sanity: exactly one postings block was registered and it is non-empty with checksum.
 	def, ok := streamIdx[plBlockName("f")]
 	if !ok {
 		t.Fatalf("no postings block registered: %v", streamIdx)
 	}
-	if def.Size == 0 {
-		t.Fatalf("postings block is empty")
+	if def.Size == 0 || def.Checksum == "" {
+		t.Fatalf("postings block missing size or checksum: %+v", def)
 	}
 }
 
 // TestWritePostings_RefsResolve confirms each returned PostingRef resolves to a
 // correctly ordered posting list inside the produced block.
 func TestWritePostings_RefsResolve(t *testing.T) {
-	streamBytes, idx, _, refs := runWritePostings(t, nil, nil)
+	streamBytes, idx, refs := runWritePostings(t, nil, nil)
 	def := idx[plBlockName("f")]
 	block := streamBytes[def.Offset : def.Offset+def.Size]
 
@@ -140,8 +136,7 @@ func TestWritePostings_EmptyWritesNothing(t *testing.T) {
 	buf := &bytes.Buffer{}
 	var off uint64
 	blockIndex := map[string]BlockDef{}
-	checksums := map[string]string{}
-	sbw := newSegmentBlockWriter("f", buf, &off, blockIndex, checksums)
+	sbw := newSegmentBlockWriter("f", buf, &off, blockIndex)
 
 	c := NewSortedPostingMerger(1<<20, "")
 	n, err := c.WritePostings(sbw, func(key []byte, ref PostingRef) error {

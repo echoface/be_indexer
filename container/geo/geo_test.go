@@ -11,11 +11,11 @@ import (
 
 	"github.com/mmcloughlin/geohash"
 
-	be_indexer "github.com/echoface/be_indexer"
-	"github.com/echoface/be_indexer/container/geo"
-	"github.com/echoface/be_indexer/core"
-	"github.com/echoface/be_indexer/parser"
-	"github.com/echoface/be_indexer/segment"
+	be_indexer "github.com/echoface/be_indexer/v2"
+	"github.com/echoface/be_indexer/v2/container/geo"
+	"github.com/echoface/be_indexer/v2/core"
+	"github.com/echoface/be_indexer/v2/parser"
+	"github.com/echoface/be_indexer/v2/segment"
 )
 
 func buildCodes(t *testing.T, p geo.GeoParam) []string {

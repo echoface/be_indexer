@@ -3,20 +3,18 @@ package be_indexer
 import (
 	"context"
 
-	"github.com/echoface/be_indexer/core"
-	"github.com/echoface/be_indexer/engine"
-	"github.com/echoface/be_indexer/loader"
-	"github.com/echoface/be_indexer/oracle"
-	"github.com/echoface/be_indexer/segment"
+	"github.com/echoface/be_indexer/v2/core"
+	"github.com/echoface/be_indexer/v2/engine"
+	"github.com/echoface/be_indexer/v2/loader"
+	"github.com/echoface/be_indexer/v2/oracle"
+	"github.com/echoface/be_indexer/v2/segment"
 )
 
 type (
 	Engine                     = engine.BooleanEngine
 	ConjID                     = core.ConjID
 	EntryID                    = core.EntryID
-	Term                       = core.Term
 	PostingIterator            = core.PostingIterator
-	DocVisibilityMask          = core.DocVisibilityMask
 	BitmapDocSet               = core.BitmapDocSet
 	ResultCollector            = core.ResultCollector
 	DuplicateTolerantCollector = core.DuplicateTolerantCollector
@@ -67,9 +65,6 @@ var (
 func NewEngine(fields Schema, segments []*SegmentReader) (*Engine, error) {
 	return engine.NewBooleanEngine(fields, segments)
 }
-
-// NewDocVisibilityMask creates a visibility mask to configure before publishing an engine.
-func NewDocVisibilityMask() *DocVisibilityMask { return core.NewDocVisibilityMask() }
 
 // NewBitmapDocSet creates a mutable set of document IDs.
 func NewBitmapDocSet(ids ...DocID) *BitmapDocSet { return core.NewBitmapDocSet(ids...) }

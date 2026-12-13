@@ -56,10 +56,10 @@ func TestTopKCollector_MissingScoreModes(t *testing.T) {
 	}
 }
 
-func TestRoaringScoreTable(t *testing.T) {
+func TestScoreTableLookup(t *testing.T) {
 	ids := []DocID{5, 42, 100}
 	scores := []float64{0.5, 2.5, 1.5}
-	tbl, err := NewRoaringScoreTable(ids, scores)
+	tbl, err := NewScoreTable(ids, scores)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,23 +72,24 @@ func TestRoaringScoreTable(t *testing.T) {
 	if _, ok := tbl.Score(6); ok {
 		t.Fatal("absent id should miss")
 	}
-}
 
-func TestDenseScoreTable(t *testing.T) {
-	tbl := NewDenseScoreTable(1000, []float64{1, NaNForTest(), 3})
-	if s, ok := tbl.Score(1000); !ok || s != 1 {
+	dense, err := NewScoreTable([]DocID{1000, 1001, 1002}, []float64{1, NaNForTest(), 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s, ok := dense.Score(1000); !ok || s != 1 {
 		t.Fatal("base entry wrong")
 	}
-	if _, ok := tbl.Score(1001); ok {
+	if _, ok := dense.Score(1001); ok {
 		t.Fatal("NaN slot should be absent")
 	}
-	if s, ok := tbl.Score(1002); !ok || s != 3 {
+	if s, ok := dense.Score(1002); !ok || s != 3 {
 		t.Fatal("last entry wrong")
 	}
-	if _, ok := tbl.Score(999); ok {
+	if _, ok := dense.Score(999); ok {
 		t.Fatal("below base should miss")
 	}
-	if _, ok := tbl.Score(1003); ok {
+	if _, ok := dense.Score(1003); ok {
 		t.Fatal("past end should miss")
 	}
 }

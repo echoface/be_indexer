@@ -24,7 +24,7 @@ package main
 import (
     "bytes"
     "fmt"
-    "github.com/echoface/be_indexer"
+    "github.com/echoface/be_indexer/v2"
 )
 
 func main() {
@@ -85,10 +85,10 @@ package main
 import (
     "fmt"
     "bytes"
-    "github.com/echoface/be_indexer/core"
-    "github.com/echoface/be_indexer/builder"
-    "github.com/echoface/be_indexer/segment"
-    "github.com/echoface/be_indexer/engine"
+    "github.com/echoface/be_indexer/v2/core"
+    "github.com/echoface/be_indexer/v2/builder"
+    "github.com/echoface/be_indexer/v2/segment"
+    "github.com/echoface/be_indexer/v2/engine"
 )
 
 func main() {
@@ -160,10 +160,10 @@ package main
 import (
     "fmt"
     "bytes"
-    "github.com/echoface/be_indexer/core"
-    "github.com/echoface/be_indexer/builder"
-    "github.com/echoface/be_indexer/segment"
-    "github.com/echoface/be_indexer/engine"
+    "github.com/echoface/be_indexer/v2/core"
+    "github.com/echoface/be_indexer/v2/builder"
+    "github.com/echoface/be_indexer/v2/segment"
+    "github.com/echoface/be_indexer/v2/engine"
 )
 
 func main() {
@@ -229,10 +229,10 @@ package main
 import (
     "fmt"
     "bytes"
-    "github.com/echoface/be_indexer/core"
-    "github.com/echoface/be_indexer/builder"
-    "github.com/echoface/be_indexer/segment"
-    "github.com/echoface/be_indexer/engine"
+    "github.com/echoface/be_indexer/v2/core"
+    "github.com/echoface/be_indexer/v2/builder"
+    "github.com/echoface/be_indexer/v2/segment"
+    "github.com/echoface/be_indexer/v2/engine"
 )
 
 func main() {
@@ -287,7 +287,7 @@ package main
 import (
     "fmt"
     "os"
-    "github.com/echoface/be_indexer"
+    "github.com/echoface/be_indexer/v2"
 )
 
 func main() {
@@ -353,4 +353,4 @@ func main() {
 
 生产中将示例的临时 root 换为持久目录，构建并发布新代后调用 `holder.Reload()`。失败时旧快照继续服务；查询结束后旧 mmap 才被回收。发布目录、Manifest 和加载模式的详细契约见 [最佳实践](best-practices.md)。
 
-查询结果为 `(FullResult − ChangedDocs) ∪ (可见 DeltaResults − DeletedDocs)`。loader 会给较旧 delta 应用 DocVisibilityMask，以屏蔽后续 delta 已更新的 DocID。
+查询结果为 `(FullResult − ChangedDocs) ∪ (可见 DeltaResults − DeletedDocs)`。loader 会给较旧 delta 配置 `SetHiddenDocs`（`*BitmapDocSet`），以屏蔽后续 delta 已更新的 DocID。

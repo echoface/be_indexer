@@ -6,9 +6,9 @@ import (
 	"sort"
 	"testing"
 
-	"github.com/echoface/be_indexer/core"
-	"github.com/echoface/be_indexer/engine"
-	"github.com/echoface/be_indexer/segment"
+	"github.com/echoface/be_indexer/v2/core"
+	"github.com/echoface/be_indexer/v2/engine"
+	"github.com/echoface/be_indexer/v2/segment"
 )
 
 func TestBuildSegmentsFromDocs_Consistency(t *testing.T) {

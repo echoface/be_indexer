@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/echoface/be_indexer/internal/filelock"
+	"github.com/echoface/be_indexer/v2/internal/filelock"
 )
 
 // GCOptions controls retention when cleaning up unreferenced index generations

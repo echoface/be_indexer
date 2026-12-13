@@ -3,17 +3,14 @@ package builder
 import (
 	"bufio"
 	"container/heap"
-	"crypto/sha256"
 	"encoding/binary"
-	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"sort"
 
-	"github.com/echoface/be_indexer/core"
-	"github.com/echoface/be_indexer/manifest"
+	"github.com/echoface/be_indexer/v2/core"
 )
 
 const (
@@ -55,59 +52,32 @@ func (a *entryRunAccumulator) Add(entries core.Entries) error {
 	return nil
 }
 
-func (a *entryRunAccumulator) WriteSidecar(dir, name string) (string, string, error) {
-	if err := a.flush(); err != nil {
-		return "", "", err
-	}
-	if err := a.compactRuns(); err != nil {
-		return "", "", err
-	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", "", err
-	}
-	tmp, err := os.CreateTemp(dir, ".entries-*.tmp")
-	if err != nil {
-		return "", "", err
-	}
-	tmpName := tmp.Name()
-	committed := false
-	defer func() {
-		if !committed {
-			_ = os.Remove(tmpName)
-		}
-	}()
-
-	bw := bufio.NewWriterSize(tmp, entrySpillIOBufSize)
-	h := sha256.New()
-	w := io.MultiWriter(bw, h)
+// WriteEntriesBlock streams the accumulated entries directly in BEIENT1 format
+// to w. When no spill runs were created, it sorts and writes from memory with
+// zero disk I/O; otherwise it k-way merges the spilled runs straight into w.
+func (a *entryRunAccumulator) WriteEntriesBlock(w io.Writer) error {
 	var header [16]byte
 	copy(header[:8], entriesSidecarMagicForBuild)
 	binary.LittleEndian.PutUint64(header[8:16], a.count)
 	if _, err := w.Write(header[:]); err != nil {
-		_ = tmp.Close()
-		return "", "", err
+		return err
 	}
-	if err := a.writeMergedEntries(w); err != nil {
-		_ = tmp.Close()
-		return "", "", err
+	if len(a.runs) == 0 {
+		sort.Slice(a.buf, func(i, j int) bool { return a.buf[i] < a.buf[j] })
+		for _, entry := range a.buf {
+			if err := writeEntryRunRecord(w, entry); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
-	if err := bw.Flush(); err != nil {
-		_ = tmp.Close()
-		return "", "", err
+	if err := a.flush(); err != nil {
+		return err
 	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return "", "", err
+	if err := a.compactRuns(); err != nil {
+		return err
 	}
-	if err := tmp.Close(); err != nil {
-		return "", "", err
-	}
-	if err := os.Rename(tmpName, filepath.Join(dir, name)); err != nil {
-		return "", "", err
-	}
-	_ = manifest.SyncDirBestEffort(dir)
-	committed = true
-	return name, "sha256:" + hex.EncodeToString(h.Sum(nil)), nil
+	return a.writeMergedEntries(w)
 }
 
 func (a *entryRunAccumulator) Cleanup() {

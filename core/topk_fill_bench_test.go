@@ -25,7 +25,14 @@ func BenchmarkTopKFill(b *testing.B) {
 				values[i] = rng.Float64()
 			}
 		}
-		source := NewDenseScoreTable(0, values)
+		ids := make([]DocID, matches)
+		for i := range ids {
+			ids[i] = DocID(i)
+		}
+		source, err := NewScoreTable(ids, values)
+		if err != nil {
+			b.Fatal(err)
+		}
 		want := make([]ScoredDoc, matches)
 		for i, score := range values {
 			want[i] = ScoredDoc{DocID: DocID(i), Score: score}

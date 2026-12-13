@@ -3,7 +3,7 @@ package manifest_test
 import (
 	"testing"
 
-	"github.com/echoface/be_indexer/manifest"
+	"github.com/echoface/be_indexer/v2/manifest"
 )
 
 func validManifest() manifest.Manifest {

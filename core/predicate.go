@@ -1,10 +1,9 @@
 package core
 
 import (
-	"encoding/json"
 	"fmt"
 
-	"github.com/echoface/be_indexer/internal/util"
+	"github.com/echoface/be_indexer/v2/internal/util"
 )
 
 type (
@@ -60,55 +59,6 @@ func (ass Assignments) Size() (size int) {
 	return size
 }
 
-// NewPredicateWithConstraint creates a Predicate from a pre-built Constraint.
-// Prefer this when the expression is already constructed (e.g. range predicates).
-func NewPredicateWithConstraint(field FieldName, expr Constraint) *Predicate {
-	return &Predicate{expr, field}
-}
-
-func NewPredicate(field FieldName, inc bool, v Values) *Predicate {
-	expr := &Predicate{
-		Field: field,
-		Constraint: Constraint{
-			Value: v,
-			Incl:  inc,
-		},
-	}
-	return expr
-}
-
-func NewIntValues(v int, o ...int) Values {
-	return append([]int{v}, o...)
-}
-
-func NewInt32Values(v int32, o ...int32) Values {
-	return append([]int32{v}, o...)
-}
-
-func NewInt64Values(v int64, o ...int64) Values {
-	return append([]int64{v}, o...)
-}
-
-func NewStrValues(v string, ss ...string) Values {
-	return append([]string{v}, ss...)
-}
-
-func NewGTConstraint(value int64) Constraint {
-	return NewConstraint(ValueOpGT, value, true)
-}
-
-func NewLTConstraint(value int64) Constraint {
-	return NewConstraint(ValueOpLT, value, true)
-}
-
-func NewGTEConstraint(value int64) Constraint {
-	return NewConstraint(ValueOpGTE, value, true)
-}
-
-func NewLTEConstraint(value int64) Constraint {
-	return NewConstraint(ValueOpLTE, value, true)
-}
-
 func NewConstraint(op ValueOp, value Values, incl bool) Constraint {
 	return Constraint{
 		Operator: op,
@@ -144,9 +94,4 @@ func (v *Constraint) OperatorName() string {
 		break
 	}
 	return ""
-}
-
-func (v *Constraint) JSONString() string {
-	data, _ := json.Marshal(v)
-	return string(data)
 }

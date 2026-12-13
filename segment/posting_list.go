@@ -4,7 +4,7 @@ import (
 	"encoding/binary"
 	"fmt"
 
-	"github.com/echoface/be_indexer/core"
+	"github.com/echoface/be_indexer/v2/core"
 )
 
 // FlatPostingList represents a memory-mapped array of EntryIDs.
@@ -28,33 +28,6 @@ type PostingRef struct {
 	Count  uint32
 }
 
-type FlatPostingList struct {
-	count uint32
-	data  []core.EntryID
-}
-
-// NewPostingListAt maps a referenced posting list after checking bounds, count
-// agreement, and encoding invariants. Raw aligned little-endian input is borrowed
-// without copying; Block128 lists are materialized into a FlatPostingList.
-// On the hot query path, prefer BlockContext.EmitPostingRef / CursorSink so
-// Block128 lists use lazy zero-allocation PackedPostingCursor decoding.
-func NewPostingListAt(block []byte, ref PostingRef) (*FlatPostingList, error) {
-	if err := ValidatePostingRef(block, ref); err != nil {
-		return nil, err
-	}
-	flags := binary.LittleEndian.Uint32(block[ref.Offset+4 : ref.Offset+8])
-	if flags == postingFlagBlock128 {
-		data, err := decodeBlock128All(block[ref.Offset:], ref.Count)
-		if err != nil {
-			return nil, err
-		}
-		return &FlatPostingList{count: ref.Count, data: data}, nil
-	}
-	start := ref.Offset + postingHeaderSize
-	data := mapEntryIDs(block[start:start+uint64(ref.Count)*8], ref.Count)
-	return &FlatPostingList{count: ref.Count, data: data}, nil
-}
-
 // NewPostingCursorAt returns a PostingIterator for ref, using a zero-copy
 // FlatPostingCursor for Raw postings and a lazy PackedPostingCursor for Block128.
 func NewPostingCursorAt(block []byte, ref PostingRef) (core.PostingIterator, error) {
@@ -73,27 +46,6 @@ func NewPostingCursorAt(block []byte, ref PostingRef) (core.PostingIterator, err
 	start := ref.Offset + postingHeaderSize
 	data := mapEntryIDs(block[start:start+uint64(ref.Count)*8], ref.Count)
 	return &FlatPostingCursor{data: data}, nil
-}
-
-// NewFlatPostingList creates a FlatPostingList from a raw byte slice.
-func NewFlatPostingList(b []byte) (*FlatPostingList, error) {
-	if len(b) < postingHeaderSize {
-		return nil, fmt.Errorf("invalid flat posting list size: %d", len(b))
-	}
-	count := binary.LittleEndian.Uint32(b[0:4])
-	expectedLen := postingHeaderSize + uint64(count)*8
-	if uint64(len(b)) < expectedLen {
-		return nil, fmt.Errorf("truncated posting list: expected %d bytes, got %d", expectedLen, len(b))
-	}
-	if binary.LittleEndian.Uint32(b[4:8]) != 0 {
-		return nil, fmt.Errorf("invalid posting padding")
-	}
-
-	data := mapEntryIDs(b[postingHeaderSize:expectedLen], count)
-	return &FlatPostingList{
-		count: count,
-		data:  data,
-	}, nil
 }
 
 // mapEntryIDs returns a []core.EntryID view over raw. It uses a zero-copy
@@ -125,14 +77,6 @@ func ValidatePostingRef(block []byte, ref PostingRef) error {
 		return validateBlock128Posting(block[ref.Offset:], ref.Count)
 	default:
 		return fmt.Errorf("invalid posting flags %d at offset %d", flags, ref.Offset)
-	}
-}
-
-// NewPostingCursor creates an iterator over the mapped posting list.
-func (pl *FlatPostingList) NewPostingCursor() core.PostingIterator {
-	return &FlatPostingCursor{
-		data: pl.data,
-		idx:  0,
 	}
 }
 
@@ -171,45 +115,12 @@ func (c *FlatPostingCursor) Current() core.EntryID {
 }
 
 func (c *FlatPostingCursor) SkipTo(target core.EntryID) core.EntryID {
-	n := uint32(len(c.data))
-	if c.idx >= n {
+	idx := core.GallopEntryID(c.data, int(c.idx), target)
+	c.idx = uint32(idx)
+	if idx >= len(c.data) {
 		return core.EndEntryID
 	}
-
-	// Galloping search: exponential probe for sequential-dominant patterns.
-	if c.data[c.idx] >= target {
-		return c.data[c.idx]
-	}
-
-	lo := c.idx + 1
-	hi := lo
-	var step uint32 = 1
-	for hi < n && c.data[hi] < target {
-		lo = hi + 1
-		step *= 2
-		hi = c.idx + step
-	}
-	if hi >= n {
-		hi = n - 1
-	}
-
-	// Semi-open [lo, hi+1) binary search — safe from uint32 underflow.
-	left := lo
-	right := hi + 1
-	for left < right {
-		mid := left + (right-left)/2
-		if c.data[mid] < target {
-			left = mid + 1
-		} else {
-			right = mid
-		}
-	}
-
-	c.idx = left
-	if c.idx >= n {
-		return core.EndEntryID
-	}
-	return c.data[c.idx]
+	return c.data[idx]
 }
 
 func (c *FlatPostingCursor) ReachEnd() bool {
@@ -301,22 +212,7 @@ func (s *CursorSink) AddPostingRef(block []byte, ref PostingRef) error {
 	if ref.Offset > uint64(len(block)) || uint64(len(block))-ref.Offset < postingHeaderSize {
 		return fmt.Errorf("posting ref out of range: offset=%d count=%d block=%d", ref.Offset, ref.Count, len(block))
 	}
-	flags := binary.LittleEndian.Uint32(block[ref.Offset+4 : ref.Offset+8])
-	switch flags {
-	case postingFlagRaw:
-		need := postingHeaderSize + uint64(ref.Count)*8
-		if uint64(len(block))-ref.Offset < need {
-			return fmt.Errorf("posting ref out of range: offset=%d count=%d block=%d", ref.Offset, ref.Count, len(block))
-		}
-		start := ref.Offset + postingHeaderSize
-		entries := mapEntryIDs(block[start:start+uint64(ref.Count)*8], ref.Count)
-		s.AddEntries(entries)
-		return nil
-	case postingFlagBlock128:
-		return s.addBlock128(block[ref.Offset:], ref.Count)
-	default:
-		return fmt.Errorf("invalid posting flags %d at offset %d", flags, ref.Offset)
-	}
+	return s.addPosting(block, ref.Offset, ref.Count)
 }
 
 // AddPostingAtOffset reads the posting header at offset inside block and appends
@@ -330,12 +226,16 @@ func (s *CursorSink) AddPostingAtOffset(block []byte, offset uint64) error {
 	if count == 0 {
 		return nil
 	}
+	return s.addPosting(block, offset, count)
+}
+
+func (s *CursorSink) addPosting(block []byte, offset uint64, count uint32) error {
 	flags := binary.LittleEndian.Uint32(block[offset+4 : offset+8])
 	switch flags {
 	case postingFlagRaw:
 		need := postingHeaderSize + uint64(count)*8
 		if uint64(len(block))-offset < need {
-			return fmt.Errorf("truncated posting list at offset %d: expected %d bytes", offset, need)
+			return fmt.Errorf("posting ref out of range: offset=%d count=%d block=%d", offset, count, len(block))
 		}
 		start := offset + postingHeaderSize
 		entries := mapEntryIDs(block[start:start+uint64(count)*8], count)
@@ -347,12 +247,3 @@ func (s *CursorSink) AddPostingAtOffset(block []byte, offset uint64) error {
 		return fmt.Errorf("invalid posting flags %d at offset %d", flags, offset)
 	}
 }
-
-// CountUint32 returns the number of EntryIDs in this posting list as uint32.
-func (pl *FlatPostingList) CountUint32() uint32 { return pl.count }
-
-// Count returns the number of EntryIDs as int.
-func (pl *FlatPostingList) Count() int { return int(pl.count) }
-
-// EntryIndex returns the i-th EntryID. Caller must ensure i < int(pl.count).
-func (pl *FlatPostingList) EntryIndex(i uint32) core.EntryID { return pl.data[i] }

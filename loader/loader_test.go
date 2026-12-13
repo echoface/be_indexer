@@ -7,10 +7,10 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/echoface/be_indexer/builder"
-	"github.com/echoface/be_indexer/core"
-	"github.com/echoface/be_indexer/loader"
-	"github.com/echoface/be_indexer/manifest"
+	"github.com/echoface/be_indexer/v2/builder"
+	"github.com/echoface/be_indexer/v2/core"
+	"github.com/echoface/be_indexer/v2/loader"
+	"github.com/echoface/be_indexer/v2/manifest"
 )
 
 func loaderFields() core.Schema {

@@ -6,7 +6,7 @@ import (
 	"io"
 	"sync"
 
-	"github.com/echoface/be_indexer/core"
+	"github.com/echoface/be_indexer/v2/core"
 )
 
 // ErrExplainUnsupported is returned by ExplainDocument when a schema uses an

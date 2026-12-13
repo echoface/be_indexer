@@ -3,9 +3,9 @@ package builder
 import (
 	"fmt"
 
-	"github.com/echoface/be_indexer/core"
-	"github.com/echoface/be_indexer/parser"
-	"github.com/echoface/be_indexer/segment"
+	"github.com/echoface/be_indexer/v2/core"
+	"github.com/echoface/be_indexer/v2/parser"
+	"github.com/echoface/be_indexer/v2/segment"
 )
 
 // validateCodecContainers rejects a schema whose IndexType does not resolve to a

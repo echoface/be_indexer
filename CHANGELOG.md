@@ -2,14 +2,15 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased] (L1 API Convergence & P0 Correctness Hardening)
+## [v2.0.0] - Unreleased (Major Module Upgrade, L1 API Convergence & P0 Correctness Hardening)
 
 ### Breaking Changes & Migration Guide
 
-根包 `github.com/echoface/be_indexer`（L1）收敛为面向业务的最小稳定契约，移除冗余构造器、内置策略与不安全调试入口，并分离扩展模板与外部 geo 依赖：
+模块正式升级为 `v2`（`github.com/echoface/be_indexer/v2`），根包（L1）收敛为面向业务的最小稳定契约，移除冗余构造器、内置策略与不安全调试入口，并分离扩展模板与外部 geo 依赖：
 
 | 移除 / 调整的旧符号或路径 | 迁移目标 |
 |---|---|
+| 模块导入路径 `github.com/echoface/be_indexer` | 升级为 Go Module v2：`github.com/echoface/be_indexer/v2`（子包同步为 `github.com/echoface/be_indexer/v2/<pkg>`） |
 | `api_maintenance.go`（`IndexMaintenance*`、`EvaluateIndexMaintenance*`、`DefaultIndexMaintenancePolicy`） | 库不再内置调度阈值策略；使用 `holder.Manifest().Stats()`（`ManifestStats`）与 `holder.Generation()` 在调用方自定调度 |
 | `NewBlockMaxScoreTable` / `BlockMaxScoreTable` / `DenseScoreTable` / `RoaringScoreTable` / `Competitive*` | 统一使用 `be_indexer.NewScoreTable(ids, scores)`（`ScoreTable`、`ScoreSource`、`TopKCollector`）；竞争剪枝收敛至 `internal/scoreprune`；保留 `Engine.SetScoreSource` / `CompositeEngine.SetScoreSource` / `Holder.SetScoreSource` |
 | `NewSnapshotManifest`、`PublishManifest`、`PublishCurrent`、`WriteDocIDsSidecar`（根包 L1） | 统一使用 `be_indexer.Publish(root, PublishRequest{...})` 与 `be_indexer.Rollback(root, gen)`；底层原语留在 L2 `manifest` / `builder` |
@@ -23,6 +24,10 @@ All notable changes to this project will be documented in this file.
 | `util` 包 | 迁移至 `internal/util`（非导出内部工具） |
 | `container/example` | 迁移至 `examples/custom_container`（`package custom_container`，并示范 `IndexValidator` + `ExplainDetailFormatter` + `Block128`） |
 | **内置扩展与 `ExplainDocument` 增强** | `container/geo` 保持内置于主模块并扩展多圆/多点查询、`nil` 处理与 `ExplainDetailFormatter`；新增 `parser.ExplainDetailFormatter`、`segment.ValidatePostingRef` 与 [examples/extensions](examples/extensions/main.go) / [docs/guide/extensions.md](docs/guide/extensions.md) |
+| `parser.ValueTokenizer` / `RegisterValueTokenizer` / `NumberTokenizer` / `ExactTermEncoder` | 收敛为单一 `parser.PredicateEncoder` + `parser.RegisterPredicateEncoder` 契约；内置精确词项与整数编码器直接使用 `parser.DefaultEncoder` / `parser.NumberEncoder`（支持 `AssignmentAppender` 零分配快路径） |
+| `builder.SnapshotManifestRequest` | 合并为 `builder.PublishRequest`，`builder.NewSnapshotManifest(req PublishRequest)` 直接复用 |
+| `DocVisibilityMask` / `NewDocVisibilityMask` / `Engine.SetDocVisibilityMask` / `DocIDCollector.SetDocVisibilityMask` | 统一使用 `*BitmapDocSet` 与 `Engine.SetHiddenDocs(*BitmapDocSet)` |
+| `core.DenseScoreTable` / `core.RoaringScoreTable`、`core.Term` / `WildcardTerm` / `WildcardFieldName`、`AddConjunctions` / `AddPredicateValues` / `NewPredicate*` / `NewIntValues*`、`SegmentBuilder.SetWildcardsBlockFile`、`FlatPostingList` 生产残留 | 清理历史死代码与冗余封装：统一 `core.ScoreTable`、`core.GallopEntryID`、`Conjunction.Include`/`Exclude` 与 `SegmentBuilder.SetWildcardsWriter` 直写流式归并（消除临时 wildcard sidecar 落盘与重复 SHA-256） |
 
 ### Fixed (P0 Correctness, Safety & Lifecycle)
 

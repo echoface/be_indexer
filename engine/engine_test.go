@@ -5,13 +5,12 @@ import (
 	"errors"
 	"io"
 	"sort"
-	"strings"
 	"testing"
 
-	"github.com/echoface/be_indexer/builder"
-	"github.com/echoface/be_indexer/core"
-	"github.com/echoface/be_indexer/engine"
-	"github.com/echoface/be_indexer/segment"
+	"github.com/echoface/be_indexer/v2/builder"
+	"github.com/echoface/be_indexer/v2/core"
+	"github.com/echoface/be_indexer/v2/engine"
+	"github.com/echoface/be_indexer/v2/segment"
 )
 
 // --- helpers ---
@@ -379,10 +378,10 @@ func TestEngine_ObserverMatchCount(t *testing.T) {
 }
 
 // ==========================================================================
-// 6. DocVisibilityMask filtering
+// 6. HiddenDocs filtering
 // ==========================================================================
 
-func TestEngine_DocVisibilityMask(t *testing.T) {
+func TestEngine_HiddenDocs(t *testing.T) {
 	fields := simpleFields()
 	docs := []*core.Document{
 		core.NewDocument(1).AddConjunction(core.NewConjunction().In("a", 25)),
@@ -394,17 +393,15 @@ func TestEngine_DocVisibilityMask(t *testing.T) {
 	res, _ := eng.Retrieve(core.Assignments{"a": 25})
 	resSlice := bitmapToSlice(res)
 	if len(resSlice) != 3 {
-		t.Fatalf("without DocVisibilityMask: want 3, got %v", resSlice)
+		t.Fatalf("without HiddenDocs: want 3, got %v", resSlice)
 	}
 
-	ld := core.NewDocVisibilityMask()
-	ld.Hide(2)
-	eng.SetDocVisibilityMask(ld)
+	eng.SetHiddenDocs(core.NewBitmapDocSet(2))
 
 	res, _ = eng.Retrieve(core.Assignments{"a": 25})
 	resSlice = bitmapToSlice(res)
 	if len(resSlice) != 2 {
-		t.Fatalf("with DocVisibilityMask: want 2, got %v", resSlice)
+		t.Fatalf("with HiddenDocs: want 2, got %v", resSlice)
 	}
 	for _, id := range resSlice {
 		if id == 2 {
@@ -413,16 +410,14 @@ func TestEngine_DocVisibilityMask(t *testing.T) {
 	}
 }
 
-func TestEngine_DocVisibilityMaskAllDeleted(t *testing.T) {
+func TestEngine_HiddenDocsAllDeleted(t *testing.T) {
 	fields := simpleFields()
 	docs := []*core.Document{
 		core.NewDocument(1).AddConjunction(core.NewConjunction().In("a", 25)),
 	}
 	eng := buildSingleEngine(t, fields, docs)
 
-	ld := core.NewDocVisibilityMask()
-	ld.Hide(1)
-	eng.SetDocVisibilityMask(ld)
+	eng.SetHiddenDocs(core.NewBitmapDocSet(1))
 
 	res, _ := eng.Retrieve(core.Assignments{"a": 25})
 	resSlice := bitmapToSlice(res)
@@ -527,39 +522,6 @@ func TestEngine_RetrieveWithCollectorRejectsNil(t *testing.T) {
 }
 
 // ==========================================================================
-// 9. DumpIndexInfo
-// ==========================================================================
-
-func TestEngine_DumpIndexInfo(t *testing.T) {
-	fields := simpleFields()
-	docs := []*core.Document{
-		core.NewDocument(1).AddConjunction(core.NewConjunction().In("a", 25)),
-	}
-	eng := buildSingleEngine(t, fields, docs)
-
-	var sb strings.Builder
-	eng.DumpIndexInfo(&sb)
-	if sb.Len() == 0 {
-		t.Error("DumpIndexInfo should write output")
-	}
-}
-
-func TestEngine_DumpIndexInfoMultiSegment(t *testing.T) {
-	fields := simpleFields()
-	docs := []*core.Document{
-		core.NewDocument(1).AddConjunction(core.NewConjunction().In("a", 25)),
-		core.NewDocument(2).AddConjunction(core.NewConjunction().NotIn("a", 99)),
-	}
-	eng := buildMultiEngine(t, fields, docs, 1)
-
-	var sb strings.Builder
-	eng.DumpIndexInfo(&sb)
-	if sb.Len() == 0 {
-		t.Error("DumpIndexInfo should write output for multi-segment")
-	}
-}
-
-// ==========================================================================
 // 10. Pooled collector reuse
 // ==========================================================================
 
@@ -616,11 +578,11 @@ func TestEngine_MultiValueQuery(t *testing.T) {
 func TestEngine_MultiConjunctionDoc(t *testing.T) {
 	fields := simpleFields()
 	docs := []*core.Document{
-		core.NewDocument(1).AddConjunctions(
+		core.NewDocument(1).AddConjunction(
 			core.NewConjunction().In("a", 25).NotIn("b", 1), // matches a=25,b≠1
 			core.NewConjunction().In("a", 30),               // matches a=30
 		),
-		core.NewDocument(2).AddConjunctions(
+		core.NewDocument(2).AddConjunction(
 			core.NewConjunction().In("a", 25), // matches a=25
 		),
 	}

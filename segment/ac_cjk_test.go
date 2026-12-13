@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	goahocorasick "github.com/anknown/ahocorasick"
-	"github.com/echoface/be_indexer/core"
+	"github.com/echoface/be_indexer/v2/core"
 )
 
 // acHarness builds our DAT reader and remembers the ref->term mapping so tests

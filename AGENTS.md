@@ -17,7 +17,7 @@
 | **Assignment** | `Assignments` | 查询时输入的属性值集合，例如 `{age: 20, city: "bj"}`。 |
 | **Field** | `FieldName` | 规则、Schema 和查询中的字段名；是 `string` 的别名。 |
 | **K (Include count)** | `Conjunction.IncludeCount()` / `ConjID.IncludeCount()` | 合法 Conjunction 中的 **Include** 约束数量（每字段最多一个）。编码在 ConjID bits 52-59、EntryID bits 56-63，使排序后的 EntryID 天然按 K 分组，无需物理分桶；`FieldCount()` 另统计全部字段数。 |
-| **Z-Entry (Wildcard)** | `WildcardFieldName = "_Z_"` | K=0 的 Conjunction 产生的 EntryID。无 Include 约束，始终产生候选，但仍可被 Exclude 否决。索引引擎和段存储中统称为 wildcard。 |
+| **Z-Entry (Wildcard)** | `__wildcards` block / `SegmentReader.Wildcards()` | K=0 的 Conjunction 产生的 EntryID。无 Include 约束，始终产生候选，但仍可被 Exclude 否决。索引引擎和段存储中统称为 wildcard。 |
 | **ConjID** | `ConjID` | 描述一个 Conjunction 身份的 64 位整数（Segment v6）：`[reserved(4) \| K(8) \| biasedDocID(44) \| index(8)]`。 |
 | **EntryID** | `EntryID` | Conjunction 与 Include/Exclude 极性的排序键：`[K(8) \| biasedDocID(44) \| index(8) \| reserved(3) \| incl(1)]`。同 K 内 DocID 严格按有符号升序连续排列。 |
 | **Posting List** | `PostingIterator` | `core` 包中的极简倒排迭代器接口（`Current`/`SkipTo`/`ReachEnd`），`SliceIterator` 与池化的 `FlatPostingCursor`（Raw）/ `PackedPostingCursor`（Block128）均实现此接口。 |
@@ -159,13 +159,13 @@ go vet ./...
 │   ├── segment_reader.go   # SegmentReader (mmap/heap backing)
 │   ├── field_index.go      # IndexReader/IndexBuilder 接口 + RegisterIndex 注册表
 │   ├── flat_dict.go        # FlatDict
-│   ├── posting_list.go     # FlatPostingList, CursorSink
+│   ├── posting_list.go     # FlatPostingCursor, CursorSink, ValidatePostingRef
 │   └── posting_block128.go # Block128 块压缩编解码器、校验器与 PackedPostingCursor
 ├── core/                   # 基础接口、结构与 ID 编码
 │   ├── id_types.go         # ConjID / EntryID 编解码
 │   ├── document.go         # Document, Conjunction
 │   ├── predicate.go        # Predicate, Constraint, ValueOp, FieldName, Assignments
-│   ├── cursor.go           # FieldCursor, SliceIterator
+│   ├── cursor.go           # FieldCursor, SliceIterator, GallopEntryID
 │   └── result_collector.go # DocIDCollector (roaring64)
 ├── loader/                 # 冷启动加载
 │   ├── loader.go           # OpenIndex, loadFullEngine
@@ -175,8 +175,8 @@ go vet ./...
 │   ├── publish.go          # PublishManifest, Rollback (atomic CURRENT under PUBLISH.lock)
 │   ├── gc.go               # CollectGarbage (fail-closed + .build.lock)
 │   └── stats.go            # ManifestStats, Manifest.Stats()
-└── parser/                 # 值分词器与 Schema 编解码
-    ├── encoder.go          # SchemaCodec, EncodedRecord, EncodedQuery
-    ├── number_tokenizer.go # NumberTokenizer
-    └── tokenizer.go        # ValueTokenizer interface
+└── parser/                 # 谓词编码器与 Schema 编解码
+    ├── encoder.go          # SchemaCodec, PredicateEncoder, DefaultEncoder, NumberEncoder, RangeEncoder, ACEncoder
+    ├── types.go            # ValueToString, ValuesToStrings, ParseIntegerNumber, ParseIntegers
+    └── range_parser.go     # ParseRangeExpr, ParseRangePoints
 ```

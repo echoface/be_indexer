@@ -4,10 +4,10 @@ import (
 	"math"
 	"testing"
 
-	"github.com/echoface/be_indexer/core"
+	"github.com/echoface/be_indexer/v2/core"
 )
 
-func TestExactTermEncoderUsesTokenizerInBothDirections(t *testing.T) {
+func TestNumberEncoderBuildAndQuery(t *testing.T) {
 	enc, err := NewPredicateEncoder("age", core.FieldOption{IndexType: core.IndexNameDefault, Encoder: "number"})
 	if err != nil {
 		t.Fatal(err)

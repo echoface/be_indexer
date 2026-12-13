@@ -8,11 +8,11 @@ import (
 	"sort"
 	"testing"
 
-	be "github.com/echoface/be_indexer"
-	"github.com/echoface/be_indexer/core"
-	example "github.com/echoface/be_indexer/examples/custom_container"
-	"github.com/echoface/be_indexer/internal/oracletest"
-	"github.com/echoface/be_indexer/oracle"
+	be "github.com/echoface/be_indexer/v2"
+	"github.com/echoface/be_indexer/v2/core"
+	example "github.com/echoface/be_indexer/v2/examples/custom_container"
+	"github.com/echoface/be_indexer/v2/internal/oracletest"
+	"github.com/echoface/be_indexer/v2/oracle"
 )
 
 func TestContextCancellationAndMaxSteps(t *testing.T) {

@@ -1,10 +1,10 @@
 package be_indexer
 
 import (
-	"github.com/echoface/be_indexer/builder"
-	"github.com/echoface/be_indexer/engine"
-	"github.com/echoface/be_indexer/loader"
-	"github.com/echoface/be_indexer/manifest"
+	"github.com/echoface/be_indexer/v2/builder"
+	"github.com/echoface/be_indexer/v2/engine"
+	"github.com/echoface/be_indexer/v2/loader"
+	"github.com/echoface/be_indexer/v2/manifest"
 )
 
 type (

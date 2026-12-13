@@ -6,7 +6,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/echoface/be_indexer/core"
+	"github.com/echoface/be_indexer/v2/core"
 )
 
 // Hiding CompetitiveCollector gives a true exhaustive Boolean + heap baseline.
@@ -47,21 +47,21 @@ func BenchmarkTopK(b *testing.B) {
 							values[i] = 1 + rng.Float64()
 						}
 					}
-					dense := core.NewDenseScoreTable(1, values)
 					blocks, err := core.NewScoreTable(ids, values)
 					if err != nil {
 						b.Fatal(err)
 					}
+					plain := struct{ core.ScoreSource }{blocks}
 					for _, k := range []int{10, 100} {
 						b.Run(fmt.Sprintf("top_%d", k), func(b *testing.B) {
-							reference := core.NewTopKCollector(k, dense)
+							reference := core.NewTopKCollector(k, plain)
 							if err := eng.RetrieveWithCollector(query, exhaustiveTopK{reference}); err != nil {
 								b.Fatal(err)
 							}
 							want := reference.Scored()
 							for _, strategy := range []string{"full_scan", "score_check", "block_max"} {
 								b.Run(strategy, func(b *testing.B) {
-									var src core.ScoreSource = dense
+									var src core.ScoreSource = plain
 									if strategy == "block_max" {
 										src = blocks
 									}

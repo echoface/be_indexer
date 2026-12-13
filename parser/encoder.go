@@ -3,12 +3,13 @@ package parser
 import (
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"unicode/utf8"
 
-	"github.com/echoface/be_indexer/core"
-	"github.com/echoface/be_indexer/internal/util"
+	"github.com/echoface/be_indexer/v2/core"
+	"github.com/echoface/be_indexer/v2/internal/util"
 )
 
 // EncodedRecord is one build-side record produced from a Constraint.
@@ -133,10 +134,10 @@ var (
 
 func init() {
 	RegisterPredicateEncoder(core.IndexNameDefault, func(core.FieldName, core.FieldOption) (PredicateEncoder, error) {
-		return newExactTermEncoder("default")
+		return DefaultEncoder{}, nil
 	})
 	RegisterPredicateEncoder("number", func(core.FieldName, core.FieldOption) (PredicateEncoder, error) {
-		return newExactTermEncoder("number")
+		return NumberEncoder{}, nil
 	})
 	RegisterPredicateEncoder(core.IndexNameACMatcher, func(core.FieldName, core.FieldOption) (PredicateEncoder, error) { return ACEncoder{}, nil })
 	RegisterPredicateEncoder(core.IndexNameExtendRange, func(core.FieldName, core.FieldOption) (PredicateEncoder, error) { return RangeEncoder{}, nil })
@@ -169,28 +170,18 @@ func NewPredicateEncoder(field core.FieldName, option core.FieldOption) (Predica
 	return factory(field, normalized)
 }
 
-func newExactTermEncoder(tokenizerName string) (PredicateEncoder, error) {
-	tokenizer, ok := NewValueTokenizer(tokenizerName)
-	if !ok {
-		return nil, fmt.Errorf("%w: %s", core.ErrFieldIndexMissing, tokenizerName)
-	}
-	return ExactTermEncoder{tokenizer: tokenizer}, nil
-}
-
-// ExactTermEncoder adapts ValueTokenizer to the PredicateEncoder contract for
+// DefaultEncoder converts scalar or slice values into exact string terms for
 // dictionary/posting-list backed fields.
-type ExactTermEncoder struct {
-	tokenizer ValueTokenizer
-}
+type DefaultEncoder struct{}
 
-func (e ExactTermEncoder) EncodeConstraint(expr *core.Constraint) ([]EncodedRecord, error) {
+func (DefaultEncoder) EncodeConstraint(expr *core.Constraint) ([]EncodedRecord, error) {
 	if expr == nil {
 		return nil, fmt.Errorf("nil value expression")
 	}
 	if expr.Operator != core.ValueOpEQ {
-		return nil, fmt.Errorf("%w: exact term encoder only supports EQ, got %d", core.ErrUnsupportedPredicate, expr.Operator)
+		return nil, fmt.Errorf("%w: default encoder only supports EQ, got %d", core.ErrUnsupportedPredicate, expr.Operator)
 	}
-	terms, err := e.tokenizer.TokenizeValue(expr.Value)
+	terms, err := ValuesToStrings(expr.Value)
 	if err != nil {
 		return nil, err
 	}
@@ -202,29 +193,84 @@ func (e ExactTermEncoder) EncodeConstraint(expr *core.Constraint) ([]EncodedReco
 	return out, nil
 }
 
-func (e ExactTermEncoder) EncodeAssignment(value interface{}) ([]EncodedQuery, error) {
+func (e DefaultEncoder) EncodeAssignment(value interface{}) ([]EncodedQuery, error) {
 	return e.AppendAssignment(value, nil)
 }
 
-func (e ExactTermEncoder) AppendAssignment(value interface{}, dst []EncodedQuery) ([]EncodedQuery, error) {
-	if fast, ok := e.tokenizer.(fastQueryTokenizer); ok {
-		return fast.appendAssignKeys(value, dst)
+func (DefaultEncoder) AppendAssignment(value interface{}, dst []EncodedQuery) ([]EncodedQuery, error) {
+	switch val := value.(type) {
+	case nil:
+		return dst, nil
+	case string:
+		return append(dst, core.StringQueryKey(val)), nil
+	case []string:
+		for _, s := range util.DistinctString(val) {
+			dst = append(dst, core.StringQueryKey(s))
+		}
+		return dst, nil
+	case int:
+		return append(dst, core.StringQueryKey(strconv.Itoa(val))), nil
+	case int64:
+		return append(dst, core.StringQueryKey(strconv.FormatInt(val, 10))), nil
 	}
-	terms, err := e.tokenizer.TokenizeAssign(value)
+	terms, err := ValuesToStrings(value)
 	if err != nil {
 		return dst, err
 	}
-	terms = util.DistinctString(terms)
-	for _, term := range terms {
-		dst = append(dst, core.StringQueryKey(term))
+	for _, s := range util.DistinctString(terms) {
+		dst = append(dst, core.StringQueryKey(s))
 	}
 	return dst, nil
 }
 
-// fastQueryTokenizer lets built-in tokenizers append string QueryKeys straight
-// into the engine's scratch slice without intermediate []int64 or []string allocs.
-type fastQueryTokenizer interface {
-	appendAssignKeys(v interface{}, dst []EncodedQuery) ([]EncodedQuery, error)
+// NumberEncoder converts exact numeric scalars or lists into decimal integer
+// terms. Exact integer floats within lossless IEEE-754 bounds (|float64| <= 2^53-1,
+// |float32| <= 2^24-1) and decimal strings with optional .0+ suffixes are accepted;
+// fractional floats, scientific notation, and int64 overflows are rejected.
+type NumberEncoder struct{}
+
+func (NumberEncoder) EncodeConstraint(expr *core.Constraint) ([]EncodedRecord, error) {
+	if expr == nil {
+		return nil, fmt.Errorf("nil value expression")
+	}
+	if expr.Operator != core.ValueOpEQ {
+		return nil, fmt.Errorf("%w: number encoder only supports EQ, got %d", core.ErrUnsupportedPredicate, expr.Operator)
+	}
+	ids, err := ParseIntegers(expr.Value, true)
+	if err != nil {
+		return nil, err
+	}
+	ids = distinctInt64(ids)
+	out := make([]EncodedRecord, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, EncodedRecord{Record: strconv.FormatInt(id, 10)})
+	}
+	return out, nil
+}
+
+func (e NumberEncoder) EncodeAssignment(value interface{}) ([]EncodedQuery, error) {
+	return e.AppendAssignment(value, nil)
+}
+
+func (NumberEncoder) AppendAssignment(value interface{}, dst []EncodedQuery) ([]EncodedQuery, error) {
+	switch n := value.(type) {
+	case nil:
+		return dst, nil
+	case int:
+		return append(dst, core.StringQueryKey(strconv.Itoa(n))), nil
+	case int64:
+		return append(dst, core.StringQueryKey(strconv.FormatInt(n, 10))), nil
+	case int32:
+		return append(dst, core.StringQueryKey(strconv.FormatInt(int64(n), 10))), nil
+	}
+	ids, err := ParseIntegers(value, true)
+	if err != nil {
+		return dst, err
+	}
+	for _, id := range distinctInt64(ids) {
+		dst = append(dst, core.StringQueryKey(strconv.FormatInt(id, 10)))
+	}
+	return dst, nil
 }
 
 // RangeEncoder translates range predicates into closed integer intervals and

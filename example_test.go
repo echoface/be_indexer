@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	be "github.com/echoface/be_indexer"
+	be "github.com/echoface/be_indexer/v2"
 )
 
 func ExampleNewConjunction() {

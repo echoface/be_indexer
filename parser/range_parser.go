@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"math"
 
-	"github.com/echoface/be_indexer/core"
+	"github.com/echoface/be_indexer/v2/core"
 )
 
 // IntInterval is a closed integer interval [Lo, Hi].

@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"math"
 
-	"github.com/echoface/be_indexer/core"
+	"github.com/echoface/be_indexer/v2/core"
 )
 
 func encodeEntriesBlock(entries core.Entries) []byte {

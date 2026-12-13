@@ -1,19 +1,15 @@
 package segment
 
 import (
-	"crypto/sha256"
 	"encoding/binary"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash"
 	"io"
 	"os"
-	"path/filepath"
 	"sort"
 
-	"github.com/echoface/be_indexer/core"
+	"github.com/echoface/be_indexer/v2/core"
 )
 
 // DefaultMaxSpillBufferBytes is the default per-field byte budget (64 MiB) used
@@ -35,9 +31,10 @@ type SegmentBuilderOptions struct {
 	TmpDir string
 	// Wildcards are the K=0 entries encoded into the __wildcards block.
 	Wildcards core.Entries
-	// WildcardsBlockFile, when non-empty, is a pre-sorted sidecar in
-	// encodeEntriesBlock format streamed into the __wildcards block instead of Wildcards.
-	WildcardsBlockFile string
+	// WildcardsWriter, when non-nil, streams a pre-sorted entries block in
+	// encodeEntriesBlock format directly into the __wildcards block instead of
+	// encoding Wildcards in memory.
+	WildcardsWriter func(w io.Writer) error
 	// PostingEncoding selects the default physical posting list encoding for all
 	// fields in this segment. Zero value (PostingEncodingRaw) preserves explicit
 	// opt-in; PostingEncodingBlock128 compresses lists with count >= 128.
@@ -62,10 +59,7 @@ type SegmentBuilder struct {
 	fieldPostingEncodings map[core.FieldName]PostingEncoding
 	closed                bool
 	wildcards             core.Entries
-	wildcardsBlockFile    string
-
-	blockChecksums map[string]string
-	curChecksum    hash.Hash
+	wildcardsWriter       func(w io.Writer) error
 }
 
 // NewSegmentBuilder creates a single-use segment builder.
@@ -106,8 +100,7 @@ func NewSegmentBuilder(w io.Writer, opts SegmentBuilderOptions) (*SegmentBuilder
 		postingEncoding:       opts.PostingEncoding,
 		fieldPostingEncodings: fieldEncs,
 		wildcards:             append(core.Entries(nil), opts.Wildcards...),
-		wildcardsBlockFile:    opts.WildcardsBlockFile,
-		blockChecksums:        make(map[string]string),
+		wildcardsWriter:       opts.WildcardsWriter,
 	}, nil
 }
 
@@ -123,11 +116,11 @@ func (b *SegmentBuilder) SetDocCount(count int) {
 
 func (b *SegmentBuilder) SetWildcards(entries core.Entries) {
 	b.wildcards = append(b.wildcards[:0], entries...)
-	b.wildcardsBlockFile = ""
+	b.wildcardsWriter = nil
 }
 
-func (b *SegmentBuilder) SetWildcardsBlockFile(path string) {
-	b.wildcardsBlockFile = path
+func (b *SegmentBuilder) SetWildcardsWriter(fn func(w io.Writer) error) {
+	b.wildcardsWriter = fn
 	b.wildcards = nil
 }
 
@@ -192,7 +185,7 @@ func (b *SegmentBuilder) Write() (err error) {
 
 	for _, field := range fields {
 		cb := b.builders[field]
-		bw := newSegmentBlockWriter(field, b.w, &b.offset, blockIndex, b.blockChecksums)
+		bw := newSegmentBlockWriter(field, b.w, &b.offset, blockIndex)
 		if err := cb.Build(bw); err != nil {
 			return fmt.Errorf("field %s build failed: %w", field, err)
 		}
@@ -217,13 +210,6 @@ func (b *SegmentBuilder) Write() (err error) {
 	}
 	meta.SchemaHash = schemaHash
 
-	for name, sum := range b.blockChecksums {
-		if def, ok := blockIndex[name]; ok {
-			def.Checksum = sum
-			blockIndex[name] = def
-		}
-	}
-
 	metaBytes, err := json.Marshal(meta)
 	if err != nil {
 		return err
@@ -232,71 +218,34 @@ func (b *SegmentBuilder) Write() (err error) {
 	if err := b.writeBytes(metaBytes); err != nil {
 		return err
 	}
-	footer := make([]byte, 8)
-	binary.LittleEndian.PutUint64(footer, metaOffset)
-	return b.writeBytes(footer)
+	var footer [8]byte
+	binary.LittleEndian.PutUint64(footer[:], metaOffset)
+	return b.writeBytes(footer[:])
 }
 
 func (b *SegmentBuilder) writeWildcardsBlock(blockIndex map[string]BlockDef) error {
-	if err := b.alignTo8(); err != nil {
+	bw := newSegmentBlockWriter("", b.w, &b.offset, blockIndex)
+	s, err := bw.openNamedBlock(wildcardsBlockName, "", BlockKindWildcards)
+	if err != nil {
 		return err
 	}
-	wcOff := b.offset
-	b.beginBlock()
-	if b.wildcardsBlockFile != "" {
-		if err := b.copyFromFile(b.wildcardsBlockFile); err != nil {
+	if b.wildcardsWriter != nil {
+		if err := b.wildcardsWriter(s); err != nil {
 			return err
 		}
 	} else {
 		wildcards := append(core.Entries(nil), b.wildcards...)
 		sort.Slice(wildcards, func(i, j int) bool { return wildcards[i] < wildcards[j] })
-		if err := b.writeBytes(encodeEntriesBlock(wildcards)); err != nil {
+		if _, err := s.Write(encodeEntriesBlock(wildcards)); err != nil {
 			return err
 		}
 	}
-	wcSum := b.finishBlock()
-	if _, exists := blockIndex[wildcardsBlockName]; exists {
-		return fmt.Errorf("duplicate wildcards block %q", wildcardsBlockName)
-	}
-	blockIndex[wildcardsBlockName] = BlockDef{
-		Kind:     BlockKindWildcards,
-		Offset:   wcOff,
-		Size:     b.offset - wcOff,
-		Checksum: wcSum,
-	}
-	return nil
-}
-
-func (b *SegmentBuilder) copyFromFile(path string) error {
-	f, err := os.Open(filepath.Clean(path))
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-
-	buf := make([]byte, 64*1024)
-	for {
-		n, err := f.Read(buf)
-		if n > 0 {
-			if werr := b.writeBytes(buf[:n]); werr != nil {
-				return werr
-			}
-		}
-		if err == io.EOF {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-	}
+	return s.Close()
 }
 
 func (b *SegmentBuilder) writeBytes(data []byte) error {
 	n, err := b.w.Write(data)
 	b.offset += uint64(n)
-	if b.curChecksum != nil && n > 0 {
-		b.curChecksum.Write(data[:n])
-	}
 	if err != nil {
 		return err
 	}
@@ -306,29 +255,6 @@ func (b *SegmentBuilder) writeBytes(data []byte) error {
 	return nil
 }
 
-func (b *SegmentBuilder) alignTo8() error {
-	pad := (8 - int(b.offset%8)) % 8
-	if pad == 0 {
-		return nil
-	}
-	var zero [8]byte
-	return b.writeBytes(zero[:pad])
-}
-
-func (b *SegmentBuilder) beginBlock() {
-	b.curChecksum = sha256.New()
-}
-
-func (b *SegmentBuilder) finishBlock() string {
-	if b.curChecksum == nil {
-		return ""
-	}
-	sum := checksumPrefix + hex.EncodeToString(b.curChecksum.Sum(nil))
-	b.curChecksum = nil
-	b.blockChecksums[wildcardsBlockName] = sum
-	return sum
-}
-
 func (b *SegmentBuilder) Close() error {
 	if b == nil {
 		return nil
@@ -336,6 +262,7 @@ func (b *SegmentBuilder) Close() error {
 	b.closed = true
 	b.builders = nil
 	b.wildcards = nil
+	b.wildcardsWriter = nil
 	if b.tmpDir != "" {
 		if err := os.RemoveAll(b.tmpDir); err != nil {
 			return err

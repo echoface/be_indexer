@@ -5,7 +5,7 @@ import (
 	"math"
 	"testing"
 
-	"github.com/echoface/be_indexer/parser"
+	"github.com/echoface/be_indexer/v2/parser"
 )
 
 func TestParseIntegerNumber_ExactPrecision(t *testing.T) {

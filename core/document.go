@@ -1,7 +1,6 @@
 package core
 
 import (
-	"encoding/json"
 	"fmt"
 	"strings"
 )
@@ -30,53 +29,15 @@ func NewDocument(id DocID) *Document {
 	}
 }
 
-// Contains reports whether id is present in the list.
-func (s DocIDList) Contains(id DocID) bool {
-	for _, v := range s {
-		if v == id {
-			return true
-		}
-	}
-	return false
-}
-
-func (s DocIDList) Sub(other DocIDList) (r DocIDList) {
-BASE:
-	for _, v := range s {
-		for _, c := range other {
-			if v == c {
-				continue BASE
-			}
-		}
-		r = append(r, v)
-	}
-	return
-}
-
 // Len sort API
 func (s DocIDList) Len() int           { return len(s) }
 func (s DocIDList) Swap(i, j int)      { s[i], s[j] = s[j], s[i] }
 func (s DocIDList) Less(i, j int) bool { return s[i] < s[j] }
 
-// AddConjunction 一组完整的expression， 必须是完整一个描述文档的DNF Bool表达的条件组合*/
+// AddConjunction appends one or more AND clauses (combined with OR in the DNF).
 func (doc *Document) AddConjunction(cons ...*Conjunction) *Document {
-	for _, conj := range cons {
-		doc.Cons = append(doc.Cons, conj)
-	}
+	doc.Cons = append(doc.Cons, cons...)
 	return doc
-}
-
-func (doc *Document) AddConjunctions(conj *Conjunction, others ...*Conjunction) *Document {
-	doc.Cons = append(doc.Cons, conj)
-	for _, conj := range others {
-		doc.Cons = append(doc.Cons, conj)
-	}
-	return doc
-}
-
-func (doc *Document) JSONString() string {
-	data, _ := json.Marshal(doc)
-	return string(data)
 }
 
 // String a more compacted string
@@ -124,82 +85,52 @@ func (conj *Conjunction) Exclude(field FieldName, values Values) *Conjunction {
 }
 
 func (conj *Conjunction) GreaterThan(field FieldName, value int64) *Conjunction {
-	conj.AddPredicates(&Predicate{
-		Field:      field,
-		Constraint: NewGTConstraint(value),
-	})
+	conj.addPredicate(field, NewConstraint(ValueOpGT, value, true))
 	return conj
 }
 
 func (conj *Conjunction) LessThan(field FieldName, value int64) *Conjunction {
-	conj.AddPredicates(&Predicate{
-		Field:      field,
-		Constraint: NewLTConstraint(value),
-	})
+	conj.addPredicate(field, NewConstraint(ValueOpLT, value, true))
 	return conj
 }
 
 func (conj *Conjunction) GreaterOrEqual(field FieldName, value int64) *Conjunction {
-	conj.AddPredicates(&Predicate{
-		Field:      field,
-		Constraint: NewGTEConstraint(value),
-	})
+	conj.addPredicate(field, NewConstraint(ValueOpGTE, value, true))
 	return conj
 }
 
 func (conj *Conjunction) LessOrEqual(field FieldName, value int64) *Conjunction {
-	conj.AddPredicates(&Predicate{
-		Field:      field,
-		Constraint: NewLTEConstraint(value),
-	})
+	conj.addPredicate(field, NewConstraint(ValueOpLTE, value, true))
 	return conj
 }
 
 func (conj *Conjunction) Between(field FieldName, l, h int64) *Conjunction {
-	conj.AddPredicates(&Predicate{
-		Field:      field,
-		Constraint: NewConstraint(ValueOpBetween, []int64{l, h}, true),
-	})
+	conj.addPredicate(field, NewConstraint(ValueOpBetween, []int64{l, h}, true))
 	return conj
 }
 
 func (conj *Conjunction) NotBetween(field FieldName, l, h int64) *Conjunction {
-	conj.AddPredicates(&Predicate{
-		Field:      field,
-		Constraint: NewConstraint(ValueOpBetween, []int64{l, h}, false),
-	})
+	conj.addPredicate(field, NewConstraint(ValueOpBetween, []int64{l, h}, false))
 	return conj
 }
 
 func (conj *Conjunction) ExcludeGT(field FieldName, value int64) *Conjunction {
-	conj.AddPredicates(&Predicate{
-		Field:      field,
-		Constraint: NewConstraint(ValueOpGT, value, false),
-	})
+	conj.addPredicate(field, NewConstraint(ValueOpGT, value, false))
 	return conj
 }
 
 func (conj *Conjunction) ExcludeLT(field FieldName, value int64) *Conjunction {
-	conj.AddPredicates(&Predicate{
-		Field:      field,
-		Constraint: NewConstraint(ValueOpLT, value, false),
-	})
+	conj.addPredicate(field, NewConstraint(ValueOpLT, value, false))
 	return conj
 }
 
 func (conj *Conjunction) ExcludeGTE(field FieldName, value int64) *Conjunction {
-	conj.AddPredicates(&Predicate{
-		Field:      field,
-		Constraint: NewConstraint(ValueOpGTE, value, false),
-	})
+	conj.addPredicate(field, NewConstraint(ValueOpGTE, value, false))
 	return conj
 }
 
 func (conj *Conjunction) ExcludeLTE(field FieldName, value int64) *Conjunction {
-	conj.AddPredicates(&Predicate{
-		Field:      field,
-		Constraint: NewConstraint(ValueOpLTE, value, false),
-	})
+	conj.addPredicate(field, NewConstraint(ValueOpLTE, value, false))
 	return conj
 }
 
@@ -212,19 +143,8 @@ func (conj *Conjunction) AddPredicates(exprs ...*Predicate) *Conjunction {
 	return conj
 }
 
-// AddPredicateValues is a convenience that creates an EQ predicate from raw values.
-func (conj *Conjunction) AddPredicateValues(field string, include bool, values Values) *Conjunction {
-	conj.addPredicate(FieldName(field), NewConstraint(ValueOpEQ, values, include))
-	return conj
-}
-
 func (conj *Conjunction) addPredicate(field FieldName, boolValues Constraint) {
 	conj.Constraints[field] = append(conj.Constraints[field], &boolValues)
-}
-
-func (conj *Conjunction) JSONString() string {
-	data, _ := json.Marshal(conj)
-	return string(data)
 }
 
 func (conj *Conjunction) String() string {

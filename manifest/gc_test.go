@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/echoface/be_indexer/internal/filelock"
-	"github.com/echoface/be_indexer/manifest"
+	"github.com/echoface/be_indexer/v2/internal/filelock"
+	"github.com/echoface/be_indexer/v2/manifest"
 )
 
 func TestGCGenerations(t *testing.T) {

@@ -8,7 +8,7 @@ import (
 	"sort"
 	"testing"
 
-	"github.com/echoface/be_indexer/core"
+	"github.com/echoface/be_indexer/v2/core"
 )
 
 // drainIter collects a MergeIter into a slice for comparison. Entries within

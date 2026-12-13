@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/echoface/be_indexer/core"
-	"github.com/echoface/be_indexer/parser"
+	"github.com/echoface/be_indexer/v2/core"
+	"github.com/echoface/be_indexer/v2/parser"
 )
 
 func normFields() core.Schema {
@@ -120,7 +120,7 @@ func TestNormalize_SingleIncludeMultiValueAllowed(t *testing.T) {
 	// One include constraint carrying multiple values (OR within the constraint)
 	// is the sanctioned way to express set membership and must be accepted.
 	doc := core.NewDocument(1).AddConjunction(
-		core.NewConjunction().In("city", core.NewStrValues("bj", "sh")),
+		core.NewConjunction().In("city", []string{"bj", "sh"}),
 	)
 	if _, err := ValidateAndNormalizeDocument(codec, doc, NormalizeOptions{}); err != nil {
 		t.Fatalf("single multi-value include must be allowed, got: %v", err)

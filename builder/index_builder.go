@@ -15,11 +15,11 @@ import (
 	"time"
 
 	"github.com/RoaringBitmap/roaring/roaring64"
-	"github.com/echoface/be_indexer/core"
-	"github.com/echoface/be_indexer/internal/filelock"
-	"github.com/echoface/be_indexer/manifest"
-	"github.com/echoface/be_indexer/parser"
-	"github.com/echoface/be_indexer/segment"
+	"github.com/echoface/be_indexer/v2/core"
+	"github.com/echoface/be_indexer/v2/internal/filelock"
+	"github.com/echoface/be_indexer/v2/manifest"
+	"github.com/echoface/be_indexer/v2/parser"
+	"github.com/echoface/be_indexer/v2/segment"
 )
 
 const (
@@ -52,7 +52,7 @@ type BuildDirectoryOptions struct {
 	// MaxWildcardEntriesInMemory limits K=0 wildcard entries held before spilling
 	// sorted sidecar runs during streaming builds. <= 0 uses default (1,000,000).
 	MaxWildcardEntriesInMemory int
-	// BuilderVersion is copied into SnapshotManifestRequest by callers that want
+	// BuilderVersion is copied into PublishRequest by callers that want
 	// to expose the offline builder version in manifest metadata.
 	BuilderVersion string
 	// IgnoreUnindexedFields tolerates documents referencing fields absent from
@@ -112,18 +112,6 @@ type PublishRequest struct {
 	BuilderVersion string
 	Full           manifest.FullIndexDescriptor
 	Deltas         []manifest.DeltaIndexDescriptor
-}
-
-// SnapshotManifestRequest describes a complete publishable snapshot manifest.
-type SnapshotManifestRequest struct {
-	IndexName       string
-	Generation      uint64
-	Fields          core.Schema
-	FormatVersion   string
-	PostingEncoding string
-	BuilderVersion  string
-	Full            manifest.FullIndexDescriptor
-	Deltas          []manifest.DeltaIndexDescriptor
 }
 
 type builderState int
@@ -218,36 +206,25 @@ func (s *segmentBuild) finish(tmpDir string, segIdx int) (manifest.SegmentDescri
 	path := filepath.Join(tmpDir, file)
 
 	s.sb.SetDocCount(s.docCount)
-	wildFile, _, err := s.wildAcc.WriteSidecar(tmpDir, fmt.Sprintf(".segment-%06d-wildcards.bin", segIdx))
-	if err != nil {
-		s.abort()
-		return manifest.SegmentDescriptor{}, err
-	}
-	wildPath := filepath.Join(tmpDir, wildFile)
-	s.sb.SetWildcardsBlockFile(wildPath)
+	s.sb.SetWildcardsWriter(s.wildAcc.WriteEntriesBlock)
 
 	if err := s.sb.Write(); err != nil {
-		_ = os.Remove(wildPath)
 		s.abort()
 		return manifest.SegmentDescriptor{}, err
 	}
 	if err := s.bw.Flush(); err != nil {
-		_ = os.Remove(wildPath)
 		s.abort()
 		return manifest.SegmentDescriptor{}, err
 	}
 	if err := s.tmpFile.Sync(); err != nil {
-		_ = os.Remove(wildPath)
 		s.abort()
 		return manifest.SegmentDescriptor{}, err
 	}
 	if err := s.tmpFile.Close(); err != nil {
-		_ = os.Remove(wildPath)
 		s.wildAcc.Cleanup()
 		return manifest.SegmentDescriptor{}, err
 	}
 	s.tmpFile = nil
-	_ = os.Remove(wildPath)
 	s.wildAcc.Cleanup()
 
 	if err := os.Rename(s.tmpName, path); err != nil {
@@ -281,6 +258,99 @@ func (s *segmentBuild) abort() {
 	}
 }
 
+// streamingSegmentWriter manages rolling segment creation, doc bounds tracking,
+// and flush/abort across both FullIndexBuilder and DeltaIndexBuilder.
+type streamingSegmentWriter struct {
+	tmpDir            string
+	codec             *parser.SchemaCodec
+	opts              BuildDirectoryOptions
+	maxDocsPerSegment int
+
+	segIdx   int
+	curSeg   *segmentBuild
+	segments []manifest.SegmentDescriptor
+}
+
+func newStreamingSegmentWriter(tmpDir string, codec *parser.SchemaCodec, opts BuildDirectoryOptions) *streamingSegmentWriter {
+	maxDocs := opts.MaxDocsPerSegment
+	if maxDocs <= 0 {
+		maxDocs = int(^uint(0) >> 1)
+	}
+	return &streamingSegmentWriter{
+		tmpDir:            tmpDir,
+		codec:             codec,
+		opts:              opts,
+		maxDocsPerSegment: maxDocs,
+	}
+}
+
+func (w *streamingSegmentWriter) AppendEncoded(docID core.DocID, encoded encodedDoc) error {
+	if w.curSeg == nil {
+		seg, err := startStreamingSegment(w.tmpDir, w.segIdx, w.codec, w.opts)
+		if err != nil {
+			return err
+		}
+		w.curSeg = seg
+	}
+	if err := commitEncodedDoc(w.curSeg.sb, encoded); err != nil {
+		w.Abort()
+		return err
+	}
+	if err := w.curSeg.wildAcc.Add(encoded.wildcards); err != nil {
+		w.Abort()
+		return err
+	}
+	if w.curSeg.docCount == 0 {
+		w.curSeg.minDoc, w.curSeg.maxDoc = docID, docID
+	} else {
+		if docID < w.curSeg.minDoc {
+			w.curSeg.minDoc = docID
+		}
+		if docID > w.curSeg.maxDoc {
+			w.curSeg.maxDoc = docID
+		}
+	}
+	w.curSeg.docCount++
+
+	if w.curSeg.docCount >= w.maxDocsPerSegment {
+		return w.flushCurrent()
+	}
+	return nil
+}
+
+func (w *streamingSegmentWriter) flushCurrent() error {
+	seg := w.curSeg
+	if seg == nil {
+		return nil
+	}
+	w.curSeg = nil
+	if seg.docCount == 0 {
+		seg.abort()
+		return nil
+	}
+	desc, err := seg.finish(w.tmpDir, w.segIdx)
+	if err != nil {
+		return err
+	}
+	w.segments = append(w.segments, desc)
+	w.segIdx++
+	return nil
+}
+
+func (w *streamingSegmentWriter) Finish() ([]manifest.SegmentDescriptor, error) {
+	if err := w.flushCurrent(); err != nil {
+		return nil, err
+	}
+	return w.segments, nil
+}
+
+func (w *streamingSegmentWriter) Abort() {
+	if w.curSeg != nil {
+		w.curSeg.abort()
+		w.curSeg = nil
+	}
+}
+
 // --------------------------------------------------------------------------------
 // FullIndexBuilder — push model, streaming full index directory build.
 // --------------------------------------------------------------------------------
@@ -293,11 +363,7 @@ type FullIndexBuilder struct {
 	tmpDir    string
 	buildLock *filelock.Lock
 
-	maxDocsPerSegment int
-
-	segIdx    int
-	curSeg    *segmentBuild
-	segments  []manifest.SegmentDescriptor
+	segWriter *streamingSegmentWriter
 	docCount  int
 	skipped   int
 	state     builderState
@@ -338,21 +404,16 @@ func NewFullIndexBuilder(opt FullIndexBuildOption) (*FullIndexBuilder, error) {
 		return nil, err
 	}
 
-	maxDocs := opt.Options.MaxDocsPerSegment
-	if maxDocs <= 0 {
-		maxDocs = int(^uint(0) >> 1)
-	}
-
 	return &FullIndexBuilder{
-		opt:               opt,
-		codec:             codec,
-		relPath:           relPath,
-		finalDir:          finalDir,
-		tmpDir:            tmpDir,
-		buildLock:         buildLock,
-		maxDocsPerSegment: maxDocs,
-		state:             stateAccepting,
-		seenDocs:          roaring64.New(),
+		opt:       opt,
+		codec:     codec,
+		relPath:   relPath,
+		finalDir:  finalDir,
+		tmpDir:    tmpDir,
+		buildLock: buildLock,
+		segWriter: newStreamingSegmentWriter(tmpDir, codec, opt.Options),
+		state:     stateAccepting,
+		seenDocs:  roaring64.New(),
 	}, nil
 }
 
@@ -373,40 +434,11 @@ func (b *FullIndexBuilder) AddDocument(doc *core.Document) error {
 		return b.handleDocError(doc.ID, fmt.Errorf("duplicate doc id %d in full build", doc.ID))
 	}
 
-	if b.curSeg == nil {
-		seg, err := startStreamingSegment(b.tmpDir, b.segIdx, b.codec, b.opt.Options)
-		if err != nil {
-			return b.fatal(err)
-		}
-		b.curSeg = seg
-	}
-
-	if err := commitEncodedDoc(b.curSeg.sb, encoded); err != nil {
-		return b.fatal(err)
-	}
-	if err := b.curSeg.wildAcc.Add(encoded.wildcards); err != nil {
+	if err := b.segWriter.AppendEncoded(doc.ID, encoded); err != nil {
 		return b.fatal(err)
 	}
 	b.seenDocs.Add(docIDKey(doc.ID))
-
-	if b.curSeg.docCount == 0 {
-		b.curSeg.minDoc, b.curSeg.maxDoc = doc.ID, doc.ID
-	} else {
-		if doc.ID < b.curSeg.minDoc {
-			b.curSeg.minDoc = doc.ID
-		}
-		if doc.ID > b.curSeg.maxDoc {
-			b.curSeg.maxDoc = doc.ID
-		}
-	}
-	b.curSeg.docCount++
 	b.docCount++
-
-	if b.curSeg.docCount >= b.maxDocsPerSegment {
-		if err := b.finishCurrentSegment(); err != nil {
-			return b.fatal(err)
-		}
-	}
 	return nil
 }
 
@@ -420,13 +452,11 @@ func (b *FullIndexBuilder) Build() (manifest.FullIndexDescriptor, error) {
 		return manifest.FullIndexDescriptor{}, ErrBuilderClosed
 	}
 
-	if b.curSeg != nil {
-		if err := b.finishCurrentSegment(); err != nil {
-			return manifest.FullIndexDescriptor{}, b.fatal(err)
-		}
+	segments, err := b.segWriter.Finish()
+	if err != nil {
+		return manifest.FullIndexDescriptor{}, b.fatal(err)
 	}
-
-	if len(b.segments) == 0 {
+	if len(segments) == 0 {
 		return manifest.FullIndexDescriptor{}, b.fatal(fmt.Errorf("full documents are required"))
 	}
 
@@ -440,7 +470,7 @@ func (b *FullIndexBuilder) Build() (manifest.FullIndexDescriptor, error) {
 		Generation:        b.opt.Generation,
 		SnapshotWatermark: b.opt.SnapshotWatermark,
 		Path:              b.relPath,
-		Segments:          b.segments,
+		Segments:          segments,
 	}, nil
 }
 
@@ -456,10 +486,7 @@ func (b *FullIndexBuilder) Close() error {
 		return nil
 	}
 	b.closeOnce = true
-	if b.curSeg != nil {
-		b.curSeg.abort()
-		b.curSeg = nil
-	}
+	b.segWriter.Abort()
 	if b.state == stateBuilt {
 		b.releaseBuildLock()
 		return nil
@@ -487,32 +514,10 @@ func (b *FullIndexBuilder) handleDocError(docID core.DocID, err error) error {
 func (b *FullIndexBuilder) fatal(err error) error {
 	b.state = statePoisoned
 	b.fatalErr = err
-	if b.curSeg != nil {
-		b.curSeg.abort()
-		b.curSeg = nil
-	}
+	b.segWriter.Abort()
 	b.releaseBuildLock()
 	_ = os.RemoveAll(b.tmpDir)
 	return err
-}
-
-func (b *FullIndexBuilder) finishCurrentSegment() error {
-	seg := b.curSeg
-	if seg == nil {
-		return nil
-	}
-	b.curSeg = nil
-	if seg.docCount == 0 {
-		seg.abort()
-		return nil
-	}
-	desc, err := seg.finish(b.tmpDir, b.segIdx)
-	if err != nil {
-		return err
-	}
-	b.segments = append(b.segments, desc)
-	b.segIdx++
-	return nil
 }
 
 // --------------------------------------------------------------------------------
@@ -705,14 +710,7 @@ func Publish(root string, req PublishRequest) (manifest.Manifest, error) {
 	if req.Generation == 0 {
 		return manifest.Manifest{}, fmt.Errorf("generation is required")
 	}
-	m, err := NewSnapshotManifest(SnapshotManifestRequest{
-		IndexName:      req.IndexName,
-		Generation:     req.Generation,
-		Fields:         req.Fields,
-		BuilderVersion: req.BuilderVersion,
-		Full:           req.Full,
-		Deltas:         req.Deltas,
-	})
+	m, err := NewSnapshotManifest(req)
 	if err != nil {
 		return manifest.Manifest{}, err
 	}
@@ -724,15 +722,7 @@ func Publish(root string, req PublishRequest) (manifest.Manifest, error) {
 
 // NewSnapshotManifest creates and validates a serving snapshot manifest (v6),
 // embedding canonical Fields so readers can perform additive schema evolution.
-func NewSnapshotManifest(req SnapshotManifestRequest) (manifest.Manifest, error) {
-	formatVersion := req.FormatVersion
-	if formatVersion == "" {
-		formatVersion = manifest.FormatVersionSegmentV6
-	}
-	postingEncoding := req.PostingEncoding
-	if postingEncoding == "" {
-		postingEncoding = defaultPostingEncoding
-	}
+func NewSnapshotManifest(req PublishRequest) (manifest.Manifest, error) {
 	codec, err := parser.NewSchemaCodec(req.Fields)
 	if err != nil {
 		return manifest.Manifest{}, err
@@ -747,8 +737,8 @@ func NewSnapshotManifest(req SnapshotManifestRequest) (manifest.Manifest, error)
 		Generation:      req.Generation,
 		SchemaHash:      codec.SchemaHash(),
 		Fields:          canonicalFields,
-		FormatVersion:   formatVersion,
-		PostingEncoding: postingEncoding,
+		FormatVersion:   manifest.FormatVersionSegmentV6,
+		PostingEncoding: defaultPostingEncoding,
 		BuilderVersion:  req.BuilderVersion,
 		CreatedAtUnix:   time.Now().Unix(),
 		Full:            req.Full,
@@ -771,58 +761,20 @@ func buildStreamingSegmentsToDir(dir string, codec *parser.SchemaCodec, docs []*
 	if err := validateUniqueDocIDs(docs); err != nil {
 		return nil, err
 	}
-	maxDocsPerSegment := opts.MaxDocsPerSegment
-	if maxDocsPerSegment <= 0 || maxDocsPerSegment > len(docs) {
-		maxDocsPerSegment = len(docs)
-	}
-
 	normOpt := opts.normalizeOptions()
-	segments := make([]manifest.SegmentDescriptor, 0, (len(docs)+maxDocsPerSegment-1)/maxDocsPerSegment)
-	segIdx := 0
-	for start := 0; start < len(docs); start += maxDocsPerSegment {
-		end := start + maxDocsPerSegment
-		if end > len(docs) {
-			end = len(docs)
-		}
-		chunk := docs[start:end]
-		seg, err := startStreamingSegment(dir, segIdx, codec, opts)
+	sw := newStreamingSegmentWriter(dir, codec, opts)
+	for _, doc := range docs {
+		encoded, err := encodeDocument(codec, doc, normOpt)
 		if err != nil {
+			sw.Abort()
 			return nil, err
 		}
-		for _, doc := range chunk {
-			encoded, err := encodeDocument(codec, doc, normOpt)
-			if err != nil {
-				seg.abort()
-				return nil, err
-			}
-			if err := commitEncodedDoc(seg.sb, encoded); err != nil {
-				seg.abort()
-				return nil, err
-			}
-			if err := seg.wildAcc.Add(encoded.wildcards); err != nil {
-				seg.abort()
-				return nil, err
-			}
-			if seg.docCount == 0 {
-				seg.minDoc, seg.maxDoc = doc.ID, doc.ID
-			} else {
-				if doc.ID < seg.minDoc {
-					seg.minDoc = doc.ID
-				}
-				if doc.ID > seg.maxDoc {
-					seg.maxDoc = doc.ID
-				}
-			}
-			seg.docCount++
-		}
-		desc, err := seg.finish(dir, segIdx)
-		if err != nil {
+		if err := sw.AppendEncoded(doc.ID, encoded); err != nil {
+			sw.Abort()
 			return nil, err
 		}
-		segments = append(segments, desc)
-		segIdx++
 	}
-	return segments, nil
+	return sw.Finish()
 }
 
 func generationDir(prefix string, generation uint64) string {

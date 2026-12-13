@@ -9,10 +9,10 @@ import (
 
 	"github.com/smartystreets/goconvey/convey"
 
-	be_indexer "github.com/echoface/be_indexer"
-	"github.com/echoface/be_indexer/container/mph"
-	"github.com/echoface/be_indexer/core"
-	"github.com/echoface/be_indexer/segment"
+	be_indexer "github.com/echoface/be_indexer/v2"
+	"github.com/echoface/be_indexer/v2/container/mph"
+	"github.com/echoface/be_indexer/v2/core"
+	"github.com/echoface/be_indexer/v2/segment"
 )
 
 // mustWritePL serializes a posting list for tests, failing on the (unreachable

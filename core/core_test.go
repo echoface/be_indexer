@@ -214,106 +214,6 @@ func TestEntries_DocString(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// DocVisibilityMask
-// ---------------------------------------------------------------------------
-
-func TestDocVisibilityMask_Basic(t *testing.T) {
-	ld := NewDocVisibilityMask()
-
-	if !ld.IsVisible(1) {
-		t.Error("DocID 1 should be alive initially")
-	}
-	if ld.HasDeletions() {
-		t.Error("No deletions should be reported initially")
-	}
-	if ld.DeletedCount() != 0 {
-		t.Errorf("DeletedCount should be 0 initially, got %d", ld.DeletedCount())
-	}
-
-	ld.Hide(1)
-	if ld.IsVisible(1) {
-		t.Error("DocID 1 should be dead after Hide")
-	}
-	if ld.IsVisible(2) {
-		// Doc 2 should still be alive
-	}
-	if !ld.HasDeletions() {
-		t.Error("HasDeletions should report true after deletion")
-	}
-	if ld.DeletedCount() != 1 {
-		t.Errorf("DeletedCount should be 1, got %d", ld.DeletedCount())
-	}
-}
-
-func TestDocVisibilityMask_MultipleDeletions(t *testing.T) {
-	ld := NewDocVisibilityMask()
-	deleted := []DocID{10, 20, 30, 100, 200}
-	for _, id := range deleted {
-		ld.Hide(id)
-	}
-	if int(ld.DeletedCount()) != len(deleted) {
-		t.Errorf("DeletedCount=%d, want %d", ld.DeletedCount(), len(deleted))
-	}
-	for _, id := range deleted {
-		if ld.IsVisible(id) {
-			t.Errorf("DocID %d should be dead", id)
-		}
-	}
-	// DocID 0 was not deleted
-	if !ld.IsVisible(0) {
-		t.Error("DocID 0 should be alive")
-	}
-}
-
-func TestDocVisibilityMask_SerializeDeserialize(t *testing.T) {
-	ld := NewDocVisibilityMask()
-	ld.Hide(5)
-	ld.Hide(10)
-	ld.Hide(100)
-
-	data, err := ld.Serialize()
-	if err != nil {
-		t.Fatalf("Serialize failed: %v", err)
-	}
-
-	ld2 := NewDocVisibilityMask()
-	if err := ld2.Deserialize(data); err != nil {
-		t.Fatalf("Deserialize failed: %v", err)
-	}
-
-	if ld2.DeletedCount() != 3 {
-		t.Errorf("DeletedCount mismatch after deserialize: %d", ld2.DeletedCount())
-	}
-	if !ld2.IsVisible(1) {
-		t.Error("DocID 1 should still be alive")
-	}
-	if ld2.IsVisible(5) {
-		t.Error("DocID 5 should be dead after deserialize")
-	}
-	if ld2.IsVisible(100) {
-		t.Error("DocID 100 should be dead after deserialize")
-	}
-}
-func TestDocVisibilityMask_Clone(t *testing.T) {
-	ld := NewDocVisibilityMask()
-	ld.Hide(42)
-
-	clone := ld.Clone()
-	if !clone.IsVisible(1) {
-		t.Error("Clone: DocID 1 should be alive")
-	}
-	if clone.IsVisible(42) {
-		t.Error("Clone: DocID 42 should be dead")
-	}
-
-	// Verify clone has independent state
-	clone.Hide(99)
-	if !ld.IsVisible(99) {
-		t.Error("Clone mutation should not affect original")
-	}
-	// ---------------------------------------------------------------------------
-}
-
 // DocIDCollector
 // ---------------------------------------------------------------------------
 
@@ -372,29 +272,6 @@ func TestDocIDCollector_Empty(t *testing.T) {
 	into = append(into, bitmapToSlice(c.Bitmap())...)
 	if len(into) != 0 {
 		t.Errorf("Empty collector GetDocIDsInto should not append")
-	}
-}
-
-func TestDocIDCollector_WithDocVisibilityMask(t *testing.T) {
-	ld := NewDocVisibilityMask()
-	ld.Hide(2)
-	ld.Hide(3)
-
-	c := NewDocIDCollector()
-	c.SetDocVisibilityMask(ld)
-
-	c.Add(1) // alive
-	c.Add(2) // dead → filtered
-	c.Add(3) // dead → filtered
-	c.Add(4) // alive
-
-	if c.DocCount() != 2 {
-		t.Errorf("Count should be 2 (filtered), got %d", c.DocCount())
-	}
-
-	ids := bitmapToSlice(c.Bitmap())
-	if len(ids) != 2 || ids[0] != 1 || ids[1] != 4 {
-		t.Errorf("Expected [1 4], got %v", ids)
 	}
 }
 
@@ -705,7 +582,7 @@ func TestConjunction_Between(t *testing.T) {
 }
 func TestConjunction_MultipleValues(t *testing.T) {
 	conj := NewConjunction()
-	conj.In("age", NewIntValues(18, 25, 30))
+	conj.In("age", []int{18, 25, 30})
 	preds := conj.Constraints["age"]
 	if len(preds) != 1 {
 		t.Fatalf("Should have 1 predicate for age")
@@ -749,15 +626,6 @@ func TestConjunction_IncludeCount_Mixed(t *testing.T) {
 	}
 }
 
-func TestDocument_JSONString(t *testing.T) {
-	doc := NewDocument(1)
-	doc.AddConjunction(NewConjunction().In("age", 25))
-	s := doc.JSONString()
-	if len(s) == 0 {
-		t.Error("JSONString should not be empty")
-	}
-}
-
 func TestDocument_String(t *testing.T) {
 	doc := NewDocument(1)
 	doc.AddConjunction(NewConjunction().In("age", 25))
@@ -772,31 +640,6 @@ func TestConjunction_String(t *testing.T) {
 	s := conj.String()
 	if len(s) == 0 {
 		t.Error("String should not be empty")
-	}
-}
-
-func TestDocIDList_Contain(t *testing.T) {
-	list := DocIDList{1, 3, 5, 7}
-	if !list.Contains(3) {
-		t.Error("Should contain 3")
-	}
-	if list.Contains(4) {
-		t.Error("Should not contain 4")
-	}
-}
-
-func TestDocIDList_Sub(t *testing.T) {
-	list := DocIDList{1, 3, 5, 7, 9, 11}
-	other := DocIDList{3, 7, 11}
-	result := list.Sub(other)
-	expected := DocIDList{1, 5, 9}
-	if len(result) != len(expected) {
-		t.Fatalf("Sub result length mismatch: got %v want %v", result, expected)
-	}
-	for i := range result {
-		if result[i] != expected[i] {
-			t.Fatalf("Sub result mismatch: got %v want %v", result, expected)
-		}
 	}
 }
 
@@ -887,19 +730,6 @@ func TestNewConstraint(t *testing.T) {
 	}
 }
 
-func TestNewPredicate(t *testing.T) {
-	p := NewPredicate("age", true, 25)
-	if p.Field != "age" {
-		t.Errorf("Field should be 'age'")
-	}
-	if p.Value != 25 {
-		t.Errorf("Value should be 25")
-	}
-	if p.Incl != true {
-		t.Error("Include should be true")
-	}
-}
-
 func TestAssignments_Size(t *testing.T) {
 	ass := Assignments{
 		"age":  25,
@@ -910,91 +740,11 @@ func TestAssignments_Size(t *testing.T) {
 	}
 }
 
-func TestTerm_String(t *testing.T) {
-	t1 := NewTerm("age", 25)
-	s1 := t1.String()
-	if len(s1) == 0 {
-		t.Error("Term.String for int should not be empty")
-	}
-
-	t2 := NewTerm("city", "bj")
-	s2 := t2.String()
-	if len(s2) == 0 {
-		t.Error("Term.String for string should not be empty")
-	}
-}
-
-// ---------------------------------------------------------------------------
-// Write/Read roundtrip for various types
-// ---------------------------------------------------------------------------
-
-func TestConstraint_JSONString(t *testing.T) {
-	expr := NewConstraint(ValueOpEQ, 25, true)
-	s := expr.JSONString()
-	if len(s) == 0 {
-		t.Error("JSONString should not be empty")
-	}
-}
-
 func TestConstraint_String(t *testing.T) {
 	expr := NewConstraint(ValueOpEQ, 25, true)
 	s := expr.String()
 	if len(s) == 0 {
 		t.Error("String should not be empty")
-	}
-}
-
-func TestNewIntValues(t *testing.T) {
-	v := NewIntValues(1, 2, 3)
-	iv, ok := v.([]int)
-	if !ok || len(iv) != 3 || iv[0] != 1 {
-		t.Errorf("NewIntValues returned unexpected: %v", v)
-	}
-}
-
-func TestNewInt32Values(t *testing.T) {
-	v := NewInt32Values(1, 2)
-	iv, ok := v.([]int32)
-	if !ok || len(iv) != 2 {
-		t.Errorf("NewInt32Values returned unexpected: %v", v)
-	}
-}
-
-func TestNewInt64Values(t *testing.T) {
-	v := NewInt64Values(100, 200)
-	iv, ok := v.([]int64)
-	if !ok || len(iv) != 2 {
-		t.Errorf("NewInt64Values returned unexpected: %v", v)
-	}
-}
-
-func TestNewStrValues(t *testing.T) {
-	v := NewStrValues("a", "b", "c")
-	sv, ok := v.([]string)
-	if !ok || len(sv) != 3 || sv[0] != "a" {
-		t.Errorf("NewStrValues returned unexpected: %v", v)
-	}
-}
-
-func TestNewPredicateWithConstraint(t *testing.T) {
-	expr := NewConstraint(ValueOpGT, 18, true)
-	p := NewPredicateWithConstraint("age", expr)
-	if p.Field != "age" || p.Operator != ValueOpGT {
-		t.Errorf("NewPredicate2 not correct: %+v", p)
-	}
-}
-
-func TestNewGTConstraint(t *testing.T) {
-	expr := NewGTConstraint(18)
-	if expr.Operator != ValueOpGT || expr.Incl != true || expr.Value != int64(18) {
-		t.Errorf("NewGTConstraint not correct: %+v", expr)
-	}
-}
-
-func TestNewLTConstraint(t *testing.T) {
-	expr := NewLTConstraint(60)
-	if expr.Operator != ValueOpLT || expr.Incl != true || expr.Value != int64(60) {
-		t.Errorf("NewLTConstraint not correct: %+v", expr)
 	}
 }
 
@@ -1106,34 +856,6 @@ func bitmapToSlice(b *BitmapDocSet) DocIDList {
 	return ids
 }
 
-// ---------------------------------------------------------------------------
-// DocVisibilityMask serialization edge cases
-// ---------------------------------------------------------------------------
-
-func TestDocVisibilityMask_DeserializeEmpty(t *testing.T) {
-	// Invalid data should fail
-	ld := NewDocVisibilityMask()
-	if err := ld.Deserialize([]byte{0, 1, 2}); err == nil {
-		t.Error("Should fail on invalid data")
-	}
-}
-
-func TestDocVisibilityMask_SerializeDeserialize_Empty(t *testing.T) {
-	ld := NewDocVisibilityMask()
-	data, err := ld.Serialize()
-	if err != nil {
-		t.Fatalf("Serialize failed: %v", err)
-	}
-
-	ld2 := NewDocVisibilityMask()
-	if err := ld2.Deserialize(data); err != nil {
-		t.Fatalf("Deserialize failed: %v", err)
-	}
-	if ld2.DeletedCount() != 0 {
-		t.Errorf("Empty DocVisibilityMask should have 0 deletions")
-	}
-}
-
 func TestConstraint_OperatorNameAll(t *testing.T) {
 
 	ops := []struct {
@@ -1181,66 +903,22 @@ func TestFieldCursor_NilIterators(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// WildcardTerm
-// ---------------------------------------------------------------------------
-
-func TestWildcardTerm(t *testing.T) {
-	if WildcardTerm.Field != WildcardFieldName {
-		t.Errorf("WildcardTerm field should be '%s'", WildcardFieldName)
-	}
-}
-
-func TestConjunction_JSONString(t *testing.T) {
-	conj := NewConjunction().In("age", 25)
-	s := conj.JSONString()
-	if len(s) == 0 {
-		t.Error("JSONString should not be empty")
-	}
-}
-
-// ---------------------------------------------------------------------------
-// Ensure whole-file export functions produce valid roundtrips
-// ---------------------------------------------------------------------------
-
-func TestDocument_AddConjunctionsMulti(t *testing.T) {
+func TestDocument_AddConjunctionMulti(t *testing.T) {
 	doc := NewDocument(1)
 	c1 := NewConjunction().In("age", 18)
 	c2 := NewConjunction().In("city", "bj")
-	doc.AddConjunctions(c1, c2)
+	doc.AddConjunction(c1, c2)
 	if len(doc.Cons) != 2 {
 		t.Errorf("Should have 2 conjunctions, got %d", len(doc.Cons))
 	}
 }
 
 func TestConjunction_AddPredicates(t *testing.T) {
-	p1 := NewPredicate("age", true, 25)
-	p2 := NewPredicate("city", true, "bj")
+	p1 := &Predicate{Field: "age", Constraint: NewConstraint(ValueOpEQ, 25, true)}
+	p2 := &Predicate{Field: "city", Constraint: NewConstraint(ValueOpEQ, "bj", true)}
 	conj := NewConjunction().AddPredicates(p1, p2)
 	if conj.FieldCount() != 2 {
 		t.Errorf("Should have 2 predicate fields, got %d", conj.FieldCount())
-	}
-}
-
-func TestConjunction_AddPredicateValues(t *testing.T) {
-	conj := NewConjunction().AddPredicateValues("age", true, NewIntValues(18, 25))
-	preds := conj.Constraints["age"]
-	if len(preds) != 1 {
-		t.Fatalf("Should have 1 predicate, got %d", len(preds))
-	}
-	if preds[0].Incl != true {
-		t.Error("Include should be true")
-	}
-}
-
-func TestFieldCursor_DumpInfo(t *testing.T) {
-	it := NewSliceIterator([]EntryID{
-		NewEntryID(NewConjID(1, 0, 1), true),
-	})
-	fc := NewFieldCursor(it)
-	info := fc.DumpInfo()
-	if len(info) != 1 {
-		t.Errorf("DumpInfo should return 1 entry, got %d", len(info))
 	}
 }
 
@@ -1506,12 +1184,6 @@ func TestFieldCursors_RemoveExhausted_AllExhausted(t *testing.T) {
 		t.Error("RemoveExhausted should clear all exhausted cursors")
 	}
 }
-
-// ---------------------------------------------------------------------------
-// id_bounds external test
-// ---------------------------------------------------------------------------
-
-var _ = NewTerm
 
 func TestConjID_KAtByteBoundary(t *testing.T) {
 	// Verify K occupies exactly the top byte of EntryID (bits 56-63),

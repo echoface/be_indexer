@@ -89,7 +89,7 @@ Segment v6 中 `biasedDocID = uint64(docID + MaxDocID)` 将有符号 `DocID` 保
 2. K>0 时，pivot 之前不足 K 个字段能参与匹配，且 K 随 EntryID 不减，这一段可以按原算法跳过；K=0 时 pivot 就是最小头部。
 3. 已收集结果未满 N 时继续正常匹配并追加，不维护堆、不查询分数上界树；首次收满 N 时统一建堆。此后以堆根 `(score, DocID)` 为阈值，在同一分数快照中寻找 pivot 起下一个可能胜出的 DocID。
 4. 将 **所有** FieldCursor 推到该 EntryID，包括 Exclude 和 wildcard；这一整段同时被布尔与分数条件证明无用。
-5. 继续原有布尔匹配、liveDocs 检查、full/delta 可见性过滤，最后更新 Top K 堆。
+5. 继续原有布尔匹配、`hiddenDocs` 检查、full/delta 可见性过滤，最后更新 Top K 堆。
 
 仅当整个分数树都无法胜出时，才可用 `EndEntryID` 结束检索。仅某个前缀的后缀无法胜出时，跳到下一 `(K,index)` 前缀。最后一个前缀显式检查溢出。
 
@@ -156,7 +156,7 @@ Collector 使用结果数组，以及预分配、回移删除的固定容量 Doc
 
 所有 `RetrieveWithCollector` 都按能力适配：普通 collector 由引擎去重；实现 `DuplicateTolerantCollector` 的内置 bitmap/Top K 自行去重；分数剪枝能力由内部 `internal/scoreprune` 契约承接，不暴露到 L1 公共接口。`CollectStop` 终止后续所有层。
 
-Composite 的 full 和各 delta 流式写入 **同一个 collector**，累计满 N 后统一建堆，后续层共享已经抬高的阈值。full 的 ChangedDocs、delta 的 DeletedDocs 和各 engine 的 liveDocs 在加入 collector 之前生效。旧版本或删除文档不会抬高阈值；sidecar 中包含它们至多让上界偏松，不影响正确性。手工构造 IndexSnapshot 时，仍须遵守已有契约，给旧 delta 设置被较新 delta 覆盖的 liveDocs；loader 已执行此步骤。
+Composite 的 full 和各 delta 流式写入 **同一个 collector**，累计满 N 后统一建堆，后续层共享已经抬高的阈值。full 的 ChangedDocs、delta 的 DeletedDocs 和各 engine 的 `hiddenDocs` 在加入 collector 之前生效。旧版本或删除文档不会抬高阈值；sidecar 中包含它们至多让上界偏松，不影响正确性。手工构造 IndexSnapshot 时，仍须遵守已有契约，给旧 delta 设置被较新 delta 覆盖的 `hiddenDocs`；loader 已执行此步骤。
 
 ## 结果数量与分数分布怎样影响性能
 
@@ -202,7 +202,7 @@ Composite 的 full 和各 delta 流式写入 **同一个 collector**，累计满
 
 该路径的全局分数顺序还必须覆盖本次可见的全部 DocID：默认缺失零分的文档也要放入排名，或者明确采用 MissingScoreSkip；仅遍历稀疏 sidecar 中的已评分 ID 无法保证默认语义。
 
-当前只有测试参考求值器（`internal/oracletest`）提供基于原始规则的纯正向求值，含解析和分配，不适合作为线上 forward matcher。下一阶段应由 builder 输出不可变、预编码的 forward Document 数据，复用与索引相同的 Constraint 语义，并建立原始规则、倒排、forward 三方 Shadow Testing。score 排序快照与 forward 版本必须配合 liveDocs/ChangedDocs 去除旧版本；不能先验证旧版本再在返回时删除，否则会导致不足 N 或错误阈值。
+当前只有测试参考求值器（`internal/oracletest`）提供基于原始规则的纯正向求值，含解析和分配，不适合作为线上 forward matcher。下一阶段应由 builder 输出不可变、预编码的 forward Document 数据，复用与索引相同的 Constraint 语义，并建立原始规则、倒排、forward 三方 Shadow Testing。score 排序快照与 forward 版本必须配合 `hiddenDocs`/`ChangedDocs` 去除旧版本；不能先验证旧版本再在返回时删除，否则会导致不足 N 或错误阈值。
 
 **按块上界优先访问** 是另一个值得验证的折中：在 EntryID 的各前缀内，以 sidecar 的块最高分建立优先队列，从高上界块开始检索，尽早建立阈值。现有 PostingIterator 只能单调 SkipTo，不能直接对同一个 cursor 按分数乱序访问，所以需要受块区间限制的新游标或独立 seek 句柄。必须测量额外随机 mmap 访问、缓存局部性和每块初始化成本。
 

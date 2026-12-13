@@ -7,8 +7,8 @@ import (
 
 	"github.com/alecthomas/mph"
 
-	"github.com/echoface/be_indexer/core"
-	"github.com/echoface/be_indexer/segment"
+	"github.com/echoface/be_indexer/v2/core"
+	"github.com/echoface/be_indexer/v2/segment"
 )
 
 func newReaderFactory(b []byte) (segment.IndexReader, error) {
